@@ -80,8 +80,20 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
   private func apply(_ r: [Item], final: Bool) {
     let ready = CACurrentMediaTime(); defer { if let f = onApplied { onApplied = nil; let a = CACurrentMediaTime(); table.layoutSubtreeIfNeeded(); let b = CACurrentMediaTime(); displayIfNeeded(); let c = CACurrentMediaTime(); CATransaction.flush(); let d = CACurrentMediaTime(); steps.append([a - ready, b - a, c - b, d - c].map { $0 * 1000 }); f(ready, d) } }
-    items = r; table.reloadData(); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return to search in Chrome" : "Nothing here yet") : "No results"
-    if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0) } else if final { preview.show(nil, engine) }
+    show(r); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return to search in Chrome" : "Nothing here yet") : "No results"
+    if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0); preview.show(current, engine) } else if final { preview.show(nil, engine) }
+  }
+  /// Changes the rows already on screen instead of rebuilding them, which is most of the cost of a keystroke.
+  private func show(_ r: [Item]) {
+    let old = items; items = r
+    NSAnimationContext.beginGrouping(); NSAnimationContext.current.duration = 0
+    table.beginUpdates()
+    if r.count < old.count { table.removeRows(at: IndexSet(r.count..<old.count), withAnimation: []) } else if r.count > old.count { table.insertRows(at: IndexSet(old.count..<r.count), withAnimation: []) }
+    let resized = IndexSet((0..<min(old.count, r.count)).filter { (old[$0].kind == .header) != (r[$0].kind == .header) }); if !resized.isEmpty { table.noteHeightOfRows(withIndexesChanged: resized) }
+    table.endUpdates()
+    let q = field.stringValue
+    table.enumerateAvailableRowViews { v, n in if r.indices.contains(n), let c = v.view(atColumn: 0) as? RowCell { c.fill(r[n], query: q) } }
+    NSAnimationContext.endGrouping()
   }
   private func append(_ d: [Item]) {
     let had = items.contains { $0.kind != .header }
@@ -181,7 +193,6 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   func tableView(_ t: NSTableView, shouldSelectRow r: Int) -> Bool { items[r].kind != .header }
   func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row r: Int) -> NSView? {
     let i = items[r]
-    if i.kind == .header { let v = t.makeView(withIdentifier: .init("h"), owner: nil) as? HeaderCell ?? HeaderCell(); v.label.stringValue = i.title; return v }
     let v = t.makeView(withIdentifier: .init("r"), owner: nil) as? RowCell ?? RowCell(); v.fill(i, query: field.stringValue); return v
   }
   func tableViewSelectionDidChange(_ n: Notification) { preview.show(current, engine) }
@@ -195,19 +206,21 @@ final class ResultRow: NSTableRowView { override var isEmphasized: Bool { get { 
 
 final class ResultTable: NSTableView { override var acceptsFirstResponder: Bool { false } }
 
-final class HeaderCell: NSTableCellView {
-  let label = NSTextField(labelWithString: "")
-  init() { super.init(frame: .zero); identifier = .init("h"); label.font = .systemFont(ofSize: 11, weight: .semibold); label.textColor = .secondaryLabelColor; addSubview(label) }
-  override func layout() { super.layout(); label.frame = NSRect(x: 4, y: 4, width: bounds.width - 8, height: 15) }
-  required init?(coder: NSCoder) { nil }
-}
-
 enum Icons {
   private static let cache = NSCache<NSString, NSImage>(), q = DispatchQueue(label: "blink.icons", qos: .userInitiated, attributes: .concurrent)
-  static func symbol(_ n: String) -> NSImage? { NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 18, weight: .regular)) }
+  private static var symbols: [String: NSImage] = [:]
+  static func symbol(_ n: String) -> NSImage? {
+    if let i = symbols[n] { return i }; let i = NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 18, weight: .regular)); symbols[n] = i; return i
+  }
+  static func ready(_ path: String) -> NSImage? { cache.object(forKey: path as NSString) }
   static func load(_ path: String, _ done: @escaping (NSImage) -> Void) {
-    if let i = cache.object(forKey: path as NSString) { done(i); return }
-    q.async { let i = NSWorkspace.shared.icon(forFile: path); cache.setObject(i, forKey: path as NSString); DispatchQueue.main.async { done(i) } }
+    q.async { let i = flat(NSWorkspace.shared.icon(forFile: path)); cache.setObject(i, forKey: path as NSString); DispatchQueue.main.async { done(i) } }
+  }
+  /// One finished bitmap at the size it is shown, so nothing is re-rendered while typing.
+  private static func flat(_ icon: NSImage) -> NSImage {
+    guard let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 60, pixelsHigh: 60, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let c = NSGraphicsContext(bitmapImageRep: r) else { return icon }
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = c; c.imageInterpolation = .high; icon.draw(in: NSRect(x: 0, y: 0, width: 60, height: 60)); NSGraphicsContext.restoreGraphicsState()
+    r.size = NSSize(width: 30, height: 30); let out = NSImage(size: r.size); out.addRepresentation(r); return out
   }
 }
 final class RowCell: NSTableCellView {
@@ -217,16 +230,22 @@ final class RowCell: NSTableCellView {
     for v in [icon, name, sub] as [NSView] { addSubview(v) }; textField = name
   }
   // plain frames: constraint solving for every row was most of the drawing time
-  override func layout() { super.layout(); let w = max(0, bounds.width - 52); icon.frame = NSRect(x: 6, y: 7, width: 30, height: 30); name.frame = NSRect(x: 44, y: 20, width: w, height: 19); sub.frame = NSRect(x: 44, y: 5, width: w, height: 15) }
+  private var header = false
+  override func layout() {
+    super.layout(); let w = max(0, bounds.width - 52)
+    if header { name.frame = NSRect(x: 4, y: 4, width: bounds.width - 8, height: 15); return }
+    icon.frame = NSRect(x: 6, y: 7, width: 30, height: 30); name.frame = NSRect(x: 44, y: 20, width: w, height: 19); sub.frame = NSRect(x: 44, y: 5, width: w, height: 15) }
   required init?(coder: NSCoder) { nil }
   private var filled = ""
   func fill(_ i: Item, query: String) {
-    let sig = "\(i.kind)|\(i.title)|\(i.subtitle)|\(i.target.prefix(200))|\(query)"; if sig == filled { return }; filled = sig
+    let sig = "\(i.kind)|\(i.title)|\(i.subtitle)|\(i.target.prefix(200))|\(query)"; if sig == filled { return }; filled = sig; token = i.target
+    let h = i.kind == .header; if h != header { header = h; icon.isHidden = h; sub.isHidden = h; needsLayout = true }
+    if h { name.attributedStringValue = NSAttributedString(string: i.title, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]); return }
     let inside = i.kind == .inside || i.kind == .photo
     name.attributedStringValue = Self.mark(i.title, inside ? "" : query, 14); sub.stringValue = i.subtitle; if inside { sub.attributedStringValue = Self.mark(i.subtitle, query, 11, .secondaryLabelColor) }
-    token = i.target; icon.contentTintColor = .controlAccentColor
+    icon.contentTintColor = .controlAccentColor
     switch i.kind {
-    case .app, .file, .inside: icon.image = nil; let t = token; Icons.load(t) { [weak self] img in if self?.token == t { self?.icon.image = img } }
+    case .app, .file, .inside: let t = token; if let ready = Icons.ready(t) { icon.image = ready; break }; icon.image = nil; Icons.load(t) { [weak self] img in if self?.token == t { self?.icon.image = img } }
     case .clip(_, let im): icon.image = Icons.symbol(im ? "photo" : "doc.on.clipboard"); case .setting: icon.image = Icons.symbol("gearshape.fill"); case .calc: icon.image = Icons.symbol("equal.square.fill")
     case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .header: break }
   }

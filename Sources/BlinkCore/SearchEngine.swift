@@ -61,7 +61,7 @@ public final class SearchEngine: @unchecked Sendable {
   public func deep(_ raw: String, scope: Scope) -> [Item] {
     let q = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !q.isEmpty, scope == .all || scope == .inside || scope == .images else { return [] }
     var out: [Item] = []
-    let hits = q.count < 2 ? [] : (index.content?.search(q, limit: scope == .all ? 8 : 100) ?? []).filter { h in
+    let hits = q.count < (scope == .all ? 3 : 2) ? [] : (index.content?.search(q, limit: scope == .all ? 8 : 100) ?? []).filter { h in
       scope != .images || h.path.hasPrefix("photos://") || ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains((h.path as NSString).pathExtension.lowercased()) }
     if !hits.isEmpty { out.append(Item(.header, scope == .images ? "In the Picture" : "Inside Documents & Pictures")); out += hits.map { Item($0.path.hasPrefix("photos://") ? .photo : .inside, $0.title, $0.snippet, target: $0.path) } }
     if scope == .all {
