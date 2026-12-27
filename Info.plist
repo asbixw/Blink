@@ -5,5 +5,5 @@
 <key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleVersion</key><string>2</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Blink search</string><key>CFBundleURLSchemes</key><array><string>blink</string></array></dict></array>
 <key>NSDesktopFolderUsageDescription</key><string>Blink searches the files on your Desktop.</string><key>NSDocumentsFolderUsageDescription</key><string>Blink searches your documents.</string><key>NSDownloadsFolderUsageDescription</key><string>Blink searches your downloads.</string>
-<key>NSPhotoLibraryUsageDescription</key><string>Blink finds photos by their date, text and contents. Everything stays on this Mac.</string><key>NSAppleEventsUsageDescription</key><string>Blink shows the photo you pick in Photos.</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Blink finds photos by their date, text and contents. Everything stays on this Mac.</string><key>NSAppleEventsUsageDescription</key><string>Blink shows photos in Photos and file details in Finder.</string>
 </dict></plist>

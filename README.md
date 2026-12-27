@@ -22,6 +22,7 @@ This builds Blink, signs it with a certificate created on your Mac, and puts it 
 | ⌘1 to ⌘9 | Jump to a section |
 | ↑ ↓, Return | Choose and open |
 | ⌘Return | Show in Finder |
+| Right-click | Open With, Show in Finder, Copy Path, Share, Get Info, Move to Trash and more |
 | ⌘V | Paste text, or a picture to ask Google about |
 
 Google and YouTube searches open in Chrome and need the internet. A pasted picture is sent to Google only when you press Return.

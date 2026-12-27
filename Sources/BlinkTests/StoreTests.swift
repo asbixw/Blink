@@ -38,6 +38,12 @@ func storeTests() {
     return ImageReader.describe(path: f)?.contains("Samarkand") == true }
 }
 func appTests() {
+  func menu(_ k: Item.Kind, _ t: String, folder: Bool = false, running: Bool = false) -> [RowAction] { RowAction.offered(for: Item(k, "x", target: t), isFolder: folder, isRunning: running) }
+  test("right-clicking a file offers Finder, copying and the Trash") { let m = menu(.file, "/u/a.pdf"); return [.open, .openWith, .reveal, .copy, .copyPath, .share, .info, .trash].allSatisfy(m.contains) && !m.contains(.terminal) && !m.contains(.quit) }
+  test("folders open in Terminal, running apps can quit") { menu(.file, "/u/dir", folder: true).contains(.terminal) && menu(.app, "/Applications/A.app", running: true).contains(.quit) && !menu(.app, "/Applications/A.app").contains(.quit) }
+  test("system apps and your main folders can never be moved to the Trash") {
+    let h = NSHomeDirectory(); return ["/System/Applications/TV.app", "/Applications", "/Library/x", h, h + "/Downloads", h + "/Documents/", h + "/Library", h + "/.Trash", h + "/.Trash/old.pdf"].allSatisfy { !menu(.file, $0, folder: true).contains(.trash) } && menu(.file, h + "/Downloads/a.pdf").contains(.trash) }
+  test("clipboard and web rows have their own menus") { menu(.clip(1, image: false), "hi") == [.copy, .google, .forget] && menu(.clip(1, image: true), "hi") == [.copy, .forget] && menu(.web, "https://a.uz") == [.open, .copyLink] && menu(.header, "").isEmpty }
   test("pasted text becomes one tidy line") { Paste.line("  what is\n\tobliterate \r\n") == "what is obliterate" && Paste.line(String(repeating: "word ", count: 500)).count <= 300 }
   test("a question travels with the picture, safely quoted") {
     let h = Paste.uploadPage(jpeg: Data([1]), question: " что \"это\" <b> & "); return h.contains("name=\"q\" value=\"что &quot;это&quot; &lt;b&gt; &amp;\"") && !Paste.uploadPage(jpeg: Data([1]), question: "  ").contains("name=\"q\"") }

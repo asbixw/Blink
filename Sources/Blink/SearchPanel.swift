@@ -39,7 +39,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     for s in Scope.allCases { let b = NSButton(title: s.title, target: self, action: #selector(pick(_:))); b.tag = s.rawValue; b.isBordered = false; b.font = .systemFont(ofSize: 12, weight: .medium); b.wantsLayer = true; b.layer?.cornerRadius = 11; b.refusesFirstResponder = true
       b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width + 20).isActive = true; b.heightAnchor.constraint(equalToConstant: 22).isActive = true; chips.addArrangedSubview(b) }
     let col = NSTableColumn(identifier: .init("c")); table.addTableColumn(col); table.headerView = nil; table.backgroundColor = .clear; table.style = .inset; table.intercellSpacing = .zero; table.dataSource = self; table.delegate = self; table.refusesFirstResponder = true; table.floatsGroupRows = false
-    table.target = self; table.doubleAction = #selector(clicked); table.setDraggingSourceOperationMask(.copy, forLocal: false)
+    table.menuForRow = { [weak self] in self?.menu(row: $0) }; table.target = self; table.doubleAction = #selector(clicked); table.setDraggingSourceOperationMask(.copy, forLocal: false)
     scroll.documentView = table; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay
     hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor; hint.lineBreakMode = .byTruncatingTail; empty.font = .systemFont(ofSize: 14); empty.textColor = .secondaryLabelColor; empty.isHidden = true
     let l1 = NSBox(), l2 = NSBox(), l3 = NSBox(); [l1, l2, l3].forEach { $0.boxType = .separator }
@@ -231,6 +231,61 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     switch i.kind { case .app, .file, .inside: let p = NSPasteboard.general; p.clearContents(); p.writeObjects([URL(fileURLWithPath: i.target) as NSURL]); dismiss(); case .clip, .calc: open(reveal: false); default: toPasteboard(i.title); dismiss() }
   }
 
+  // MARK: right-click menu
+  private func menu(row: Int) -> NSMenu? {
+    guard picture == nil, items.indices.contains(row), items[row].kind != .header else { return nil }
+    select(row); let i = items[row], url = URL(fileURLWithPath: i.target); var folder: ObjCBool = false
+    let isFile = [.app, .file, .inside].contains(i.kind); if isFile, !FileManager.default.fileExists(atPath: i.target, isDirectory: &folder) { return nil }
+    let running = i.kind == .app ? NSWorkspace.shared.runningApplications.first { $0.bundleURL?.path == i.target && $0.bundleIdentifier != "com.apple.finder" } : nil
+    let m = NSMenu(); m.autoenablesItems = false
+    for a in RowAction.offered(for: i, isFolder: folder.boolValue, isRunning: running != nil) {
+      switch a {
+      case .open: m.addItem(ActionItem(i.kind == .web ? "Open in Chrome" : "Open", "arrow.up.forward.app") { [weak self] in self?.open(reveal: false) })
+      case .openWith: if let o = openWith(url) { m.addItem(o) }
+      case .reveal: let x = ActionItem("Show in Finder", "folder") { [weak self] in self?.open(reveal: true) }; x.keyEquivalent = "\r"; m.addItem(x)
+      case .terminal: m.addItem(ActionItem("Open in Terminal", "terminal") { [weak self] in self?.openInTerminal(url) })
+      case .quit: m.addItem(ActionItem("Quit \(i.title)", "xmark.circle") { [weak self] in running?.terminate(); self?.dismiss() })
+      case .copy: m.addItem(.separator()); let x = ActionItem("Copy", "doc.on.doc") { [weak self] in self?.copyCurrent() }; x.keyEquivalent = "c"; m.addItem(x)
+      case .copyPath: m.addItem(ActionItem("Copy Path", "link") { [weak self] in self?.toPasteboard(i.target); self?.dismiss() })
+      case .copyLink: m.addItem(ActionItem("Copy Link", "link") { [weak self] in self?.toPasteboard(i.target); self?.dismiss() })
+      case .share: m.addItem(.separator()); m.addItem(NSSharingServicePicker(items: [url]).standardShareMenuItem)
+      case .info: m.addItem(ActionItem("Get Info", "info.circle") { [weak self] in self?.getInfo(i.target) })
+      case .google: m.addItem(ActionItem("Search with Chrome", "globe") { [weak self] in self?.dismiss(); let q = Paste.line(i.target); self?.openInChrome(Web.address(q) ?? Web.google(q)) })
+      case .forget: m.addItem(.separator()); m.addItem(ActionItem("Delete from Clipboard History", "trash") { [weak self] in if case .clip(let id, _) = i.kind { self?.engine.index.clipboard?.delete(id: id) }; self?.refresh() })
+      case .trash: m.addItem(.separator()); m.addItem(ActionItem("Move to Trash", "trash") { [weak self] in self?.moveToTrash(url) })
+      }
+    }
+    if m.items.first?.isSeparatorItem == true { m.removeItem(at: 0) }
+    return m
+  }
+  private func openWith(_ url: URL) -> NSMenuItem? {
+    let main = NSWorkspace.shared.urlForApplication(toOpen: url), apps = NSWorkspace.shared.urlsForApplications(toOpen: url).filter { $0 != main }
+    let list = ([main].compactMap { $0 } + apps).prefix(12); if list.isEmpty { return nil }
+    let top = NSMenuItem(title: "Open With", action: nil, keyEquivalent: ""), sub = NSMenu(); top.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil); top.submenu = sub; sub.autoenablesItems = false
+    for a in list {
+      let name = FileManager.default.displayName(atPath: a.path).replacingOccurrences(of: ".app", with: ""), x = ActionItem(a == main ? name + " (default)" : name) { [weak self] in
+        self?.engine.index.usage.record(url.path); self?.dismiss(); NSWorkspace.shared.open([url], withApplicationAt: a, configuration: NSWorkspace.OpenConfiguration()) }
+      let icon = NSWorkspace.shared.icon(forFile: a.path); icon.size = NSSize(width: 16, height: 16); x.image = icon; sub.addItem(x); if a == main, list.count > 1 { sub.addItem(.separator()) }
+    }
+    return top
+  }
+  private func openInTerminal(_ url: URL) {
+    dismiss(); let w = NSWorkspace.shared
+    if let t = w.urlForApplication(withBundleIdentifier: "com.googlecode.iterm2") ?? w.urlForApplication(withBundleIdentifier: "com.apple.Terminal") { w.open([url], withApplicationAt: t, configuration: NSWorkspace.OpenConfiguration()) }
+  }
+  private func getInfo(_ path: String) {
+    dismiss(); let p = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    DispatchQueue.global().async { var e: NSDictionary?; NSAppleScript(source: "tell application \"Finder\"\nactivate\nopen information window of (POSIX file \"\(p)\" as alias)\nend tell")?.executeAndReturnError(&e); if let e { NSLog("Blink: Get Info failed %@", e) } }
+  }
+  private func moveToTrash(_ url: URL) {
+    NSWorkspace.shared.recycle([url]) { [weak self] _, error in
+      DispatchQueue.global(qos: .userInitiated).async {
+        self?.engine.index.files.sync(directory: url.deletingLastPathComponent().path); if url.pathExtension == "app" { self?.engine.index.apps.reload() }
+        DispatchQueue.main.async { self?.refresh(); self?.hint.stringValue = error == nil ? "Moved “\(url.lastPathComponent)” to the Trash" : "Could not move “\(url.lastPathComponent)”: \(error!.localizedDescription)" }
+      }
+    }
+  }
+
   // MARK: table
   func numberOfRows(in t: NSTableView) -> Int { items.count }
   func tableView(_ t: NSTableView, heightOfRow r: Int) -> CGFloat { items[r].kind == .header ? 26 : 44 }
@@ -249,7 +304,20 @@ final class Tint: NSView { override var wantsUpdateLayer: Bool { true }; overrid
 /// The search field keeps keyboard focus, so the table would otherwise draw its selection greyed out.
 final class ResultRow: NSTableRowView { override var isEmphasized: Bool { get { true } set {} } }
 
-final class ResultTable: NSTableView { override var acceptsFirstResponder: Bool { false } }
+final class ResultTable: NSTableView {
+  var menuForRow: ((Int) -> NSMenu?)?
+  override var acceptsFirstResponder: Bool { false }
+  override func menu(for e: NSEvent) -> NSMenu? { let r = row(at: convert(e.locationInWindow, from: nil)); return r < 0 ? nil : menuForRow?(r) }
+}
+
+final class ActionItem: NSMenuItem {
+  private let run: () -> Void
+  init(_ title: String, _ symbol: String? = nil, _ run: @escaping () -> Void) {
+    self.run = run; super.init(title: title, action: #selector(fire), keyEquivalent: ""); target = self; if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+  }
+  required init(coder: NSCoder) { fatalError("not used") }
+  @objc private func fire() { run() }
+}
 
 enum Icons {
   private static let cache = NSCache<NSString, NSImage>(), q = DispatchQueue(label: "blink.icons", qos: .userInitiated, attributes: .concurrent)
