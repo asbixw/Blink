@@ -6,7 +6,7 @@ public enum Paste {
   public static func items(words: [String], labels: [String]) -> [Item] {
     let q = line(words.joined(separator: " "))
     var out = [Item(.header, "Pasted Picture"), Item(.lens, "Look up this picture in Chrome", "Google opens; press ⌘V there to add the picture")]
-    if !q.isEmpty { out.append(Item(.web, "Search “\(q)”", "Google, using the words in the picture", target: Web.google(String(q.prefix(200))).absoluteString)) }
+    if !q.isEmpty { out.append(Item(.web, "Google the text in this picture", "“\(q)”", target: Web.google(String(q.prefix(200))).absoluteString)) }
     out += labels.prefix(2).map { Item(.web, "Search “\($0)”", "Google, from what the picture shows", target: Web.google($0).absoluteString) }
     return out
   }
