@@ -37,12 +37,14 @@ public enum ImageReader {
     return describe(img)
   }
   public static func describe(_ img: CGImage) -> String? {
+    guard let r = read(img) else { return nil }; return [r.words.joined(separator: "\n"), r.labels.joined(separator: ", ")].filter { !$0.isEmpty }.joined(separator: "\n")
+  }
+  /// The lines of text in a picture, and what it shows, most certain first.
+  public static func read(_ img: CGImage) -> (words: [String], labels: [String])? {
     guard img.width >= 48, img.height >= 48 else { return nil }
     let ocr = VNRecognizeTextRequest(); ocr.recognitionLevel = .accurate; ocr.recognitionLanguages = ["en-US", "ru-RU"]; ocr.usesLanguageCorrection = false
     let cls = VNClassifyImageRequest(), h = VNImageRequestHandler(cgImage: img)
     guard (try? h.perform([ocr])) != nil else { return nil }; try? h.perform([cls])
-    let words = (ocr.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-    let labels = (cls.results ?? []).filter { $0.confidence > 0.35 }.prefix(12).map { $0.identifier.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
-    return [words, labels].filter { !$0.isEmpty }.joined(separator: "\n")
+    return ((ocr.results ?? []).compactMap { $0.topCandidates(1).first?.string }, (cls.results ?? []).filter { $0.confidence > 0.35 }.prefix(12).map { $0.identifier.replacingOccurrences(of: "_", with: " ") })
   }
 }

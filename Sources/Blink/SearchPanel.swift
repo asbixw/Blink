@@ -20,7 +20,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
   func present(query: String = "", scope s0: Scope = .all) {
-    field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh(); engine.index.refreshHistory()
+    endPicture(); field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh(); engine.index.refreshHistory()
     let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
     setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
     makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
@@ -59,8 +59,8 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
   private func updateHint() { hint.stringValue = "↩ Open    ⌘↩ Show in Finder    ⌘C Copy    ← → Sections    esc Close          " + engine.index.status }
   private func updateChips() { for case let b as NSButton in chips.arrangedSubviews { let on = b.tag == scope.rawValue; b.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor; b.contentTintColor = on ? .white : .secondaryLabelColor } }
-  @objc private func pick(_ b: NSButton) { scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
-  private func cycle(_ d: Int) { let n = Scope.allCases.count; scope = Scope(rawValue: (scope.rawValue + d + n) % n)!; updateChips(); refresh() }
+  @objc private func pick(_ b: NSButton) { endPicture(); scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
+  private func cycle(_ d: Int) { endPicture(); let n = Scope.allCases.count; scope = Scope(rawValue: (scope.rawValue + d + n) % n)!; updateChips(); refresh() }
 
   // MARK: searching
   private var newest: Int { genLock.lock(); defer { genLock.unlock() }; return latest }
@@ -81,7 +81,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   private func apply(_ r: [Item], final: Bool) {
     let ready = CACurrentMediaTime(); defer { if let f = onApplied { onApplied = nil; let a = CACurrentMediaTime(); table.layoutSubtreeIfNeeded(); let b = CACurrentMediaTime(); displayIfNeeded(); let c = CACurrentMediaTime(); CATransaction.flush(); let d = CACurrentMediaTime(); steps.append([a - ready, b - a, c - b, d - c].map { $0 * 1000 }); f(ready, d) } }
     show(r); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return to search in Chrome" : "Nothing here yet") : "No results"
-    if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0); preview.show(current, engine) } else if final { preview.show(nil, engine) }
+    if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0); preview.show(current, engine, picture: picture) } else if final { preview.show(nil, engine) }
   }
   /// Changes the rows already on screen instead of rebuilding them, which is most of the cost of a keystroke.
   private func show(_ r: [Item]) {
@@ -122,7 +122,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
 
   // MARK: keyboard
-  func controlTextDidChange(_ n: Notification) { browsing = false; refresh() }
+  func controlTextDidChange(_ n: Notification) { endPicture(); browsing = false; refresh() }
   func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
     switch sel {
     case #selector(moveDown(_:)): step(1); case #selector(moveUp(_:)): step(-1)
@@ -143,10 +143,33 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     case 36, 76: open(reveal: true); return true
     case 8: if let t = field.currentEditor(), t.selectedRange.length > 0 { t.copy(nil) } else { copyCurrent() }; return true
     case 13: dismiss(); return true
+    case 9: paste(); return true
     case 18, 19, 20, 21, 23, 22, 26, 28, 25:   // 1...9 on the number row
-      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28, 25].firstIndex(of: e.keyCode)!)!; browsing = true; updateChips(); refresh(); return true
+      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28, 25].firstIndex(of: e.keyCode)!)!; browsing = true; endPicture(); updateChips(); refresh(); return true
     default: return super.performKeyEquivalent(with: e) }
   }
+  // MARK: pasting
+  private var picture: NSImage?
+  private func endPicture() { if picture != nil { picture = nil; field.placeholderString = "Search everything on this Mac" } }
+  private func paste() {
+    let p = NSPasteboard.general
+    if let u = (p.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first {
+      if ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp"].contains(u.pathExtension.lowercased()), let i = NSImage(contentsOf: u) { usePicture(i, fromFile: true) } else { insert(u.lastPathComponent) }
+    } else if let s = p.string(forType: .string), !s.isEmpty { insert(Paste.line(s)) }
+    else if let i = NSImage(pasteboard: p) { usePicture(i, fromFile: false) }
+    else { NSSound.beep(); hint.stringValue = "Nothing on the clipboard that Blink can use" }
+  }
+  private func insert(_ s: String) { makeFirstResponder(field); (field.currentEditor() as? NSTextView)?.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+  private func usePicture(_ i: NSImage, fromFile: Bool) {
+    picture = i; field.stringValue = ""; field.placeholderString = "Pasted picture"; scope = .web; updateChips()
+    generation += 1; let g = generation; genLock.lock(); latest = g; genLock.unlock()
+    // a copied file is only a link, so put the picture itself on the clipboard when it goes to Google
+    lensNeedsCopy = fromFile; apply([Item(.header, "Pasted Picture"), Item(.lens, "Look up this picture in Chrome", "Reading the words in it…")], final: true)
+    guard let c = i.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    slow.async { let r = ImageReader.read(c); DispatchQueue.main.async { if g == self.generation, self.picture != nil { self.apply(Paste.items(words: r?.words ?? [], labels: r?.labels ?? []), final: true) } } }
+  }
+  private var lensNeedsCopy = false
+
   private func step(_ d: Int) {
     guard !items.isEmpty else { return }; moved = true; var r = max(0, min(items.count - 1, table.selectedRow + d)); let dir = d > 0 ? 1 : -1
     while items.indices.contains(r), items[r].kind == .header { r += dir }
@@ -172,18 +195,25 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
       dismiss(); DispatchQueue.global().async { var e: NSDictionary?; NSAppleScript(source: "tell application \"Photos\"\nactivate\nspotlight media item id \"\(id)\"\nend tell")?.executeAndReturnError(&e); if e != nil { DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Photos.app")) } } }; return
     case .clip(let id, let image):
       if image, let d = engine.index.clipboard?.image(id: id) { let p = NSPasteboard.general; p.clearContents(); p.setData(d, forType: .png) } else { toPasteboard(i.target) }
-    case .calc: toPasteboard(i.target)
+    case .calc, .copyText: toPasteboard(i.target)
+    case .findText: endPicture(); scope = .all; updateChips(); field.stringValue = i.target; refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil); return
+    case .lens:
+      if lensNeedsCopy, let pic = picture { let p = NSPasteboard.general; p.clearContents(); p.writeObjects([pic]) }
+      dismiss(); openInChrome(URL(string: "https://www.google.com/?olud")!); return
     case .setting, .notice: if let u = URL(string: i.target) { NSWorkspace.shared.open(u) }
     case .web:
       guard let u = URL(string: i.target) else { return }; dismiss()
-      if let c = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") { NSWorkspace.shared.open([u], withApplicationAt: c, configuration: NSWorkspace.OpenConfiguration()) } else { NSWorkspace.shared.open(u) }
+      openInChrome(u)
       return
     }
     dismiss()
   }
+  private func openInChrome(_ u: URL) {
+    if let c = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") { NSWorkspace.shared.open([u], withApplicationAt: c, configuration: NSWorkspace.OpenConfiguration()) } else { NSWorkspace.shared.open(u) }
+  }
   private func copyCurrent() {
     guard let i = current else { return }
-    switch i.kind { case .app, .file, .inside: let p = NSPasteboard.general; p.clearContents(); p.writeObjects([URL(fileURLWithPath: i.target) as NSURL]); dismiss(); case .clip, .calc: open(reveal: false); default: toPasteboard(i.title); dismiss() }
+    switch i.kind { case .app, .file, .inside: let p = NSPasteboard.general; p.clearContents(); p.writeObjects([URL(fileURLWithPath: i.target) as NSURL]); dismiss(); case .clip, .calc, .copyText: open(reveal: false); default: toPasteboard(i.title); dismiss() }
   }
 
   // MARK: table
@@ -195,7 +225,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     let i = items[r]
     let v = t.makeView(withIdentifier: .init("r"), owner: nil) as? RowCell ?? RowCell(); v.fill(i, query: field.stringValue); return v
   }
-  func tableViewSelectionDidChange(_ n: Notification) { preview.show(current, engine) }
+  func tableViewSelectionDidChange(_ n: Notification) { preview.show(current, engine, picture: picture) }
   func tableView(_ t: NSTableView, pasteboardWriterForRow r: Int) -> NSPasteboardWriting? { switch items[r].kind { case .app, .file, .inside: return URL(fileURLWithPath: items[r].target) as NSURL; default: return nil } }
 }
 
@@ -247,7 +277,7 @@ final class RowCell: NSTableCellView {
     switch i.kind {
     case .app, .file, .inside: let t = token; if let ready = Icons.ready(t) { icon.image = ready; break }; icon.image = nil; Icons.load(t) { [weak self] img in if self?.token == t { self?.icon.image = img } }
     case .clip(_, let im): icon.image = Icons.symbol(im ? "photo" : "doc.on.clipboard"); case .setting: icon.image = Icons.symbol("gearshape.fill"); case .calc: icon.image = Icons.symbol("equal.square.fill")
-    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .header: break }
+    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .lens: icon.image = Icons.symbol("camera.viewfinder"); case .findText: icon.image = Icons.symbol("doc.text.magnifyingglass"); case .copyText: icon.image = Icons.symbol("text.viewfinder"); case .header: break }
   }
   static func mark(_ s: String, _ q: String, _ size: CGFloat, _ color: NSColor = .labelColor) -> NSAttributedString {
     let a = NSMutableAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color]); let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle; a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
@@ -268,7 +298,9 @@ final class PreviewPane: NSView {
   }
   required init?(coder: NSCoder) { nil }
   private func put(_ v: NSView?) { stage.subviews.forEach { if $0 !== v { $0.removeFromSuperview() } }; if let v, v.superview == nil { v.frame = stage.bounds; v.autoresizingMask = [.width, .height]; stage.addSubview(v) } }
-  func show(_ i: Item?, _ engine: SearchEngine) {
+  private var picture: NSImage?
+  func show(_ i: Item?, _ engine: SearchEngine, picture p: NSImage? = nil) {
+    picture = p
     work?.cancel(); guard let i, i.kind != .header else { shown = ""; title.stringValue = ""; info.stringValue = ""; ql?.previewItem = nil; put(nil); return }
     let key = "\(i.kind)" + i.target; if key == shown { return }; shown = key; title.stringValue = i.title
     var facts: [String] = []; if let s = i.size { facts.append(Int64(s).formatted(.byteCount(style: .file))) }; if let d = i.date, d.timeIntervalSince1970 > 0 { facts.append(d.formatted(date: .abbreviated, time: .shortened)) }
@@ -278,6 +310,7 @@ final class PreviewPane: NSView {
   }
   private func load(_ i: Item, _ engine: SearchEngine) {
     let key = shown; guard window?.isVisible == true else { return }
+    if let picture { image.image = picture; put(image); return }
     switch i.kind {
     case .app: image.image = NSWorkspace.shared.icon(forFile: i.target); image.image?.size = NSSize(width: 160, height: 160); put(image)
     case .file, .inside: if ql == nil { ql = QLPreviewView(frame: stage.bounds, style: .compact); ql?.autostarts = false; ql?.shouldCloseWithWindow = false }; put(ql); ql?.previewItem = URL(fileURLWithPath: i.target) as NSURL
