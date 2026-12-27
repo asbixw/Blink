@@ -20,19 +20,19 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
   func present(query: String = "", scope s0: Scope = .all) {
-    field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh(); engine.index.refreshHistory()
+    detach(); field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh(); engine.index.refreshHistory()
     let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
     setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
     makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
   }
-  func dismiss() { orderOut(nil); preview.show(nil, engine) }
+  func dismiss() { detach(); orderOut(nil); preview.show(nil, engine) }
   func windowDidResignKey(_ n: Notification) { if isVisible { dismiss() } }
 
   private func build() {
     let bg = NSVisualEffectView(); bg.material = .popover; bg.state = .active; bg.blendingMode = .behindWindow; bg.wantsLayer = true; bg.layer?.cornerRadius = 18; bg.layer?.cornerCurve = .continuous; bg.layer?.masksToBounds = true
     bg.layer?.borderWidth = 0.5; bg.layer?.borderColor = NSColor.separatorColor.cgColor; contentView = bg
     let tint = Tint(frame: bg.bounds); tint.autoresizingMask = [.width, .height]; bg.addSubview(tint)
-    let glass = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: 20, weight: .medium))!); glass.contentTintColor = .secondaryLabelColor
+    glass.image = Self.magnifier; glass.imageScaling = .scaleProportionallyUpOrDown; glass.contentTintColor = .secondaryLabelColor
     field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none; field.font = .systemFont(ofSize: 24, weight: .regular); field.placeholderString = "Search everything on this Mac"; field.delegate = self; field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true
     field.setAccessibilityLabel("Search")
     chips.spacing = 4
@@ -59,8 +59,8 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
   private func updateHint() { hint.stringValue = "↩ Open    ⌘↩ Show in Finder    ⌘C Copy    ← → Sections    esc Close          " + engine.index.status }
   private func updateChips() { for case let b as NSButton in chips.arrangedSubviews { let on = b.tag == scope.rawValue; b.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor; b.contentTintColor = on ? .white : .secondaryLabelColor } }
-  @objc private func pick(_ b: NSButton) { scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
-  private func cycle(_ d: Int) { let n = Scope.allCases.count; scope = Scope(rawValue: (scope.rawValue + d + n) % n)!; updateChips(); refresh() }
+  @objc private func pick(_ b: NSButton) { detach(); scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
+  private func cycle(_ d: Int) { if picture != nil { return }; let n = Scope.allCases.count; scope = Scope(rawValue: (scope.rawValue + d + n) % n)!; updateChips(); refresh() }
 
   // MARK: searching
   private var newest: Int { genLock.lock(); defer { genLock.unlock() }; return latest }
@@ -80,7 +80,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
   private func apply(_ r: [Item], final: Bool) {
     let ready = CACurrentMediaTime(); defer { if let f = onApplied { onApplied = nil; let a = CACurrentMediaTime(); table.layoutSubtreeIfNeeded(); let b = CACurrentMediaTime(); displayIfNeeded(); let c = CACurrentMediaTime(); CATransaction.flush(); let d = CACurrentMediaTime(); steps.append([a - ready, b - a, c - b, d - c].map { $0 * 1000 }); f(ready, d) } }
-    show(r); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return. Pasting searches straight away" : "Nothing here yet") : "No results"
+    show(r); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return. You can paste a picture too" : "Nothing here yet") : "No results"
     if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0); preview.show(current, engine) } else if final { preview.show(nil, engine) }
   }
   /// Changes the rows already on screen instead of rebuilding them, which is most of the cost of a keystroke.
@@ -122,7 +122,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
 
   // MARK: keyboard
-  func controlTextDidChange(_ n: Notification) { browsing = false; refresh() }
+  func controlTextDidChange(_ n: Notification) { if picture != nil { return }; browsing = false; refresh() }
   func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
     switch sel {
     case #selector(moveDown(_:)): step(1); case #selector(moveUp(_:)): step(-1)
@@ -130,8 +130,9 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     case #selector(insertNewline(_:)): open(reveal: false); case #selector(insertTab(_:)): cycle(1); case #selector(insertBacktab(_:)): cycle(-1)
     case #selector(moveLeft(_:)), #selector(moveRight(_:)):
       let s = textView.selectedRange()
-      guard !textView.hasMarkedText(), let d = SectionKeys.step(sel == #selector(moveRight(_:)) ? 1 : -1, length: (textView.string as NSString).length, caret: s.location, selected: s.length, browsing: browsing) else { return false }
+      guard picture == nil, !textView.hasMarkedText(), let d = SectionKeys.step(sel == #selector(moveRight(_:)) ? 1 : -1, length: (textView.string as NSString).length, caret: s.location, selected: s.length, browsing: browsing) else { return false }
       browsing = true; cycle(d)
+    case #selector(deleteBackward(_:)) where picture != nil && field.stringValue.isEmpty: detach(); scope = .all; updateChips(); refresh()
     case #selector(cancelOperation(_:)): dismiss()
     default: return false }
     return true
@@ -145,23 +146,34 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     case 13: dismiss(); return true
     case 9: paste(); return true
     case 18, 19, 20, 21, 23, 22, 26, 28, 25:   // 1...9 on the number row
-      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28, 25].firstIndex(of: e.keyCode)!)!; browsing = true; updateChips(); refresh(); return true
+      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28, 25].firstIndex(of: e.keyCode)!)!; browsing = true; detach(); updateChips(); refresh(); return true
     default: return super.performKeyEquivalent(with: e) }
   }
   // MARK: pasting
+  private static let magnifier = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: 20, weight: .medium))!
+  private let glass = NSImageView()
+  /// While set, the search box holds a question about this picture instead of a search.
+  private var picture: NSImage?
+  private func attach(_ i: NSImage) {
+    picture = i; glass.image = i; field.placeholderString = "Ask about this picture"; scope = .web; updateChips()
+    generation += 1; genLock.lock(); latest = generation; genLock.unlock()   // drop results still on their way
+    apply([], final: true); empty.stringValue = "Type a question and press Return, or just press Return"; preview.show(picture: i)
+    makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
+  }
+  private func detach() { if picture != nil { picture = nil; glass.image = Self.magnifier; field.placeholderString = "Search everything on this Mac" } }
   private func paste() {
     let p = NSPasteboard.general
     if let u = (p.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first {
-      if ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp"].contains(u.pathExtension.lowercased()), let i = NSImage(contentsOf: u) { search(i) } else { insert(u.lastPathComponent) }
+      if ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp"].contains(u.pathExtension.lowercased()), let i = NSImage(contentsOf: u) { attach(i) } else { insert(u.lastPathComponent) }
     } else if let s = p.string(forType: .string), !s.isEmpty { insert(Paste.line(s)) }
-    else if let i = NSImage(pasteboard: p) { search(i) }
+    else if let i = NSImage(pasteboard: p) { attach(i) }
     else { NSSound.beep(); hint.stringValue = "Nothing on the clipboard that Blink can use" }
   }
   private func insert(_ s: String) {
-    if scope == .web, field.stringValue.isEmpty, !s.isEmpty { dismiss(); openInChrome(Web.address(s) ?? Web.google(s)); return }
+    if scope == .web, picture == nil, field.stringValue.isEmpty, !s.isEmpty { dismiss(); openInChrome(Web.address(s) ?? Web.google(s)); return }
     makeFirstResponder(field); (field.currentEditor() as? NSTextView)?.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0)) }
-  /// Goes straight to Google's results for the picture.
-  private func search(_ i: NSImage) {
+  private func ask(_ i: NSImage) {
+    let question = field.stringValue
     guard let c = i.cgImage(forProposedRect: nil, context: nil, hints: nil) else { NSSound.beep(); return }
     dismiss()
     DispatchQueue.global(qos: .userInitiated).async {
@@ -170,7 +182,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
       let all = CGRect(x: 0, y: 0, width: w, height: h); x.setFillColor(.white); x.fill(all); x.interpolationQuality = .high; x.draw(c, in: all)
       guard let small = x.makeImage(), let jpeg = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.88]) else { return }
       let page = NSTemporaryDirectory() + "blink-picture-\(UUID().uuidString).html"
-      guard FileManager.default.createFile(atPath: page, contents: Data(Paste.uploadPage(jpeg: jpeg).utf8), attributes: [.posixPermissions: 0o600]) else { return }
+      guard FileManager.default.createFile(atPath: page, contents: Data(Paste.uploadPage(jpeg: jpeg, question: question).utf8), attributes: [.posixPermissions: 0o600]) else { return }
       DispatchQueue.main.async { self.openInChrome(URL(fileURLWithPath: page)) }
       DispatchQueue.global().asyncAfter(deadline: .now() + 30) { try? FileManager.default.removeItem(atPath: page) }
     }
@@ -188,6 +200,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   private func toPasteboard(_ s: String) { let p = NSPasteboard.general; p.clearContents(); p.setString(s, forType: .string) }
 
   private func open(reveal: Bool) {
+    if let picture { ask(picture); return }
     guard let i = current else { return }; let url = URL(fileURLWithPath: i.target)
     switch i.kind {
     case .header: return
@@ -300,6 +313,7 @@ final class PreviewPane: NSView {
   }
   required init?(coder: NSCoder) { nil }
   private func put(_ v: NSView?) { stage.subviews.forEach { if $0 !== v { $0.removeFromSuperview() } }; if let v, v.superview == nil { v.frame = stage.bounds; v.autoresizingMask = [.width, .height]; stage.addSubview(v) } }
+  func show(picture p: NSImage) { work?.cancel(); shown = "picture"; title.stringValue = "Pasted picture"; info.stringValue = "Sent to Google when you press Return"; image.image = p; put(image) }
   func show(_ i: Item?, _ engine: SearchEngine) {
     work?.cancel(); guard let i, i.kind != .header else { shown = ""; title.stringValue = ""; info.stringValue = ""; ql?.previewItem = nil; put(nil); return }
     let key = "\(i.kind)" + i.target; if key == shown { return }; shown = key; title.stringValue = i.title

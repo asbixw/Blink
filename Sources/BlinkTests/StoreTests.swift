@@ -39,6 +39,8 @@ func storeTests() {
 }
 func appTests() {
   test("pasted text becomes one tidy line") { Paste.line("  what is\n\tobliterate \r\n") == "what is obliterate" && Paste.line(String(repeating: "word ", count: 500)).count <= 300 }
+  test("a question travels with the picture, safely quoted") {
+    let h = Paste.uploadPage(jpeg: Data([1]), question: " что \"это\" <b> & "); return h.contains("name=\"q\" value=\"что &quot;это&quot; &lt;b&gt; &amp;\"") && !Paste.uploadPage(jpeg: Data([1]), question: "  ").contains("name=\"q\"") }
   test("a pasted picture becomes a page that sends itself to Google") {
     let h = Paste.uploadPage(jpeg: Data([1, 2, 3])); return h.contains("https://lens.google.com/v3/upload") && h.contains("AQID") && h.contains(".submit()") }
   func pos(_ i: FileIndex, _ q: String) -> String? { i.search(q, limit: 5).first?.path }
