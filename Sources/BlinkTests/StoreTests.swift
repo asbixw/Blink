@@ -38,6 +38,12 @@ func storeTests() {
     return ImageReader.describe(path: f)?.contains("Samarkand") == true }
 }
 func appTests() {
+  test("Chrome is the second section") { Scope.allCases[1].title == "Chrome" && Scope.allCases.count == 9 }
+  test("web search address is encoded safely") { Web.google("c++ & это").absoluteString == "https://www.google.com/search?q=c%2B%2B%20%26%20%D1%8D%D1%82%D0%BE" }
+  test("web addresses open directly, words and files do not") {
+    Web.address("github.com")?.absoluteString == "https://github.com" && Web.address("https://a.uz/x")?.absoluteString == "https://a.uz/x" && Web.address("obliterate") == nil && Web.address("readme.md") == nil && Web.address("what is a.com") == nil }
+  test("the word is picked out of a question") { ["obliterate", "define obliterate", "meaning of obliterate", "obliterate meaning"].allSatisfy { Web.term($0) == "obliterate" } }
+  test("the Mac dictionary explains a word offline") { Web.definition("meaning of obliterate")?.lowercased().contains("destroy") == true && Web.definition("qzxjwv") == nil }
   test("access check survives one missing location") { let d = tempDir(); return IndexService.canOpenAny([d + "/gone.db", d]) && !IndexService.canOpenAny([d + "/gone.db"]) }
   func arrow(_ d: Int, _ len: Int, _ caret: Int, sel: Int = 0, browsing: Bool = false) -> Int? { SectionKeys.step(d, length: len, caret: caret, selected: sel, browsing: browsing) }
   test("arrows switch sections when the box is empty") { arrow(1, 0, 0) == 1 && arrow(-1, 0, 0) == -1 }

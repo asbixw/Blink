@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// blink://search?q=words&in=clipboard
   func application(_ a: NSApplication, open urls: [URL]) {
     guard let u = urls.first, let c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return }
+    if u.host == "bench" { panel.benchmark(); return }
     func v(_ n: String) -> String { c.queryItems?.first { $0.name == n }?.value ?? "" }
     panel.present(query: v("q"), scope: Scope.allCases.first { $0.title.lowercased() == v("in").lowercased() } ?? .all)
   }

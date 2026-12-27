@@ -79,7 +79,8 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     }
   }
   private func apply(_ r: [Item], final: Bool) {
-    items = r; table.reloadData(); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : "Nothing here yet") : "No results"
+    let ready = CACurrentMediaTime(); defer { if let f = onApplied { onApplied = nil; table.layoutSubtreeIfNeeded(); displayIfNeeded(); CATransaction.flush(); f(ready, CACurrentMediaTime()) } }
+    items = r; table.reloadData(); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return to search in Chrome" : "Nothing here yet") : "No results"
     if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0) } else if final { preview.show(nil, engine) }
   }
   private func append(_ d: [Item]) {
@@ -87,6 +88,23 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     let seen = Set(items.filter { $0.kind == .file }.map(\.target)); var add = d.filter { $0.kind != .inside || scope != .images || !seen.contains($0.target) }; if add.count == 1, add[0].kind == .header { add = [] }
     guard !add.isEmpty else { if items.isEmpty { empty.isHidden = false; empty.stringValue = "No results"; preview.show(nil, engine) }; return }
     let at = items.count; items += add; empty.isHidden = true; table.insertRows(at: IndexSet(at..<items.count)); if !had, let f = items.firstIndex(where: { $0.kind != .header }) { select(f) }
+  }
+
+  // MARK: timing (blink://bench types these words into the real window and writes bench.txt)
+  private var onApplied: ((Double, Double) -> Void)?
+  func benchmark() {
+    var steps: [String] = []; for w in ["telegram", "trash", "ielts writing", "downloads", "math", "readme.md"] { for n in 1...w.count { steps.append(String(w.prefix(n))) } }
+    present(); var out: [(String, Double, Double)] = []
+    func next(_ k: Int) {
+      guard k < steps.count else {
+        func stat(_ v: [Double]) -> String { let s = v.sorted(); return String(format: "median %.2f ms, 95%% %.2f ms, worst %.2f ms", s[s.count / 2], s[s.count * 95 / 100], s.last!) }
+        let t = "results ready: \(stat(out.map(\.1)))\non screen: \(stat(out.map(\.2)))\n" + out.map { String(format: "%-14@ %6.2f %6.2f", $0.0 as NSString, $0.1, $0.2) }.joined(separator: "\n") + "\n"
+        try? t.write(toFile: IndexService.support + "/bench.txt", atomically: true, encoding: .utf8); dismiss(); return
+      }
+      let t0 = CACurrentMediaTime(); onApplied = { a, b in out.append((steps[k], (a - t0) * 1000, (b - t0) * 1000)); DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { next(k + 1) } }
+      field.stringValue = steps[k]; refresh()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { next(0) }
   }
 
   // MARK: keyboard
@@ -111,8 +129,8 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     case 36, 76: open(reveal: true); return true
     case 8: if let t = field.currentEditor(), t.selectedRange.length > 0 { t.copy(nil) } else { copyCurrent() }; return true
     case 13: dismiss(); return true
-    case 18, 19, 20, 21, 23, 22, 26, 28:   // 1...8 on the number row
-      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28].firstIndex(of: e.keyCode)!)!; browsing = true; updateChips(); refresh(); return true
+    case 18, 19, 20, 21, 23, 22, 26, 28, 25:   // 1...9 on the number row
+      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28, 25].firstIndex(of: e.keyCode)!)!; browsing = true; updateChips(); refresh(); return true
     default: return super.performKeyEquivalent(with: e) }
   }
   private func step(_ d: Int) {
@@ -142,7 +160,10 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
       if image, let d = engine.index.clipboard?.image(id: id) { let p = NSPasteboard.general; p.clearContents(); p.setData(d, forType: .png) } else { toPasteboard(i.target) }
     case .calc: toPasteboard(i.target)
     case .setting, .notice: if let u = URL(string: i.target) { NSWorkspace.shared.open(u) }
-    case .web: var c = URLComponents(string: "https://www.google.com/search")!; c.queryItems = [URLQueryItem(name: "q", value: i.target)]; if let u = c.url { NSWorkspace.shared.open(u) }
+    case .web:
+      guard let u = URL(string: i.target) else { return }; dismiss()
+      if let c = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") { NSWorkspace.shared.open([u], withApplicationAt: c, configuration: NSWorkspace.OpenConfiguration()) } else { NSWorkspace.shared.open(u) }
+      return
     }
     dismiss()
   }
@@ -240,10 +261,11 @@ final class PreviewPane: NSView {
     case .app: image.image = NSWorkspace.shared.icon(forFile: i.target); image.image?.size = NSSize(width: 160, height: 160); put(image)
     case .file, .inside: if ql == nil { ql = QLPreviewView(frame: stage.bounds, style: .compact); ql?.autostarts = false; ql?.shouldCloseWithWindow = false }; put(ql); ql?.previewItem = URL(fileURLWithPath: i.target) as NSURL
     case .clip(let id, true): image.image = engine.index.clipboard?.image(id: id).flatMap(NSImage.init(data:)); put(image)
-    case .clip: textBox.string = String(i.target.prefix(20_000)); textBox.textColor = .labelColor; put(textScroll)
+    case .clip: textBox.textStorage?.setAttributedString(NSAttributedString(string: String(i.target.prefix(20_000)), attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor.labelColor])); put(textScroll)
     case .photo:
       put(image); image.image = nil; guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [String(i.target.dropFirst(9))], options: nil).firstObject else { return }
       let o = PHImageRequestOptions(); o.isNetworkAccessAllowed = true; PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: 800, height: 800), contentMode: .aspectFit, options: o) { [weak self] im, _ in DispatchQueue.main.async { if self?.shown == key { self?.image.image = im } } }
+    case .web where !i.detail.isEmpty: textBox.textStorage?.setAttributedString(NSAttributedString(string: i.detail, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])); textBox.scrollToBeginningOfDocument(nil); put(textScroll)
     default: put(nil) }
   }
 }

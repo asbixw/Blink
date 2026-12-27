@@ -1,12 +1,12 @@
 import Foundation
 
 public enum Scope: Int, CaseIterable, Sendable {
-  case all, apps, files, folders, documents, images, inside, clipboard
-  public var title: String { ["All", "Apps", "Files", "Folders", "Documents", "Images", "Inside Files", "Clipboard"][rawValue] }
+  case all, web, apps, files, folders, documents, images, inside, clipboard
+  public var title: String { ["All", "Chrome", "Apps", "Files", "Folders", "Documents", "Images", "Inside Files", "Clipboard"][rawValue] }
 }
 public struct Item: Sendable {
   public enum Kind: Sendable, Equatable { case header, app, file, inside, photo, clip(Int, image: Bool), setting, calc, web, notice }
-  public var kind: Kind, title: String, subtitle = "", target = "", date: Date?, size: UInt64?
+  public var kind: Kind, title: String, subtitle = "", target = "", date: Date?, size: UInt64?, detail = ""
   public init(_ k: Kind, _ t: String, _ s: String = "", target: String = "", date: Date? = nil, size: UInt64? = nil) { kind = k; title = t; subtitle = s; self.target = target; self.date = date; self.size = size }
 }
 
@@ -32,6 +32,7 @@ public final class SearchEngine: @unchecked Sendable {
     let q = raw.trimmingCharacters(in: .whitespacesAndNewlines), f = index.files
     if q.isEmpty { return idle(scope) }
     switch scope {
+    case .web: return web(q)
     case .apps: return index.apps.search(q).map { app($0.0) }
     case .files: return f.search(q, kinds: KindMask(rawValue: ~KindMask.folder.rawValue), limit: 200).map(file)
     case .folders: return f.search(q, kinds: .folder, limit: 200).map(file)
@@ -64,8 +65,16 @@ public final class SearchEngine: @unchecked Sendable {
     if !hits.isEmpty { out.append(Item(.header, scope == .images ? "In the Picture" : "Inside Documents & Pictures")); out += hits.map { Item($0.path.hasPrefix("photos://") ? .photo : .inside, $0.title, $0.snippet, target: $0.path) } }
     if scope == .all {
       let c = clips(q, 5); if !c.isEmpty { out.append(Item(.header, "Clipboard")); out += c }
-      out += [Item(.header, "Web"), Item(.web, "Search the web for “\(q)”", "Google", target: q)]
+      out += [Item(.header, "Web"), Item(.web, "Search “\(q)” with Chrome", "Google", target: Web.google(q).absoluteString)]
     }
+    return out
+  }
+  func web(_ q: String) -> [Item] {
+    var out = [Item(.header, "Chrome")]; let meaning = Web.definition(q), word = Web.term(q)
+    if let u = Web.address(q) { out.append(Item(.web, "Open \(q)", "Website", target: u.absoluteString)) }
+    out += [Item(.web, "Search “\(q)”", "Google", target: Web.google(q).absoluteString), Item(.web, "Meaning of “\(word)”", "Google", target: Web.google(word + " meaning").absoluteString),
+            Item(.web, "Pictures of “\(q)”", "Google Images", target: Web.google(q, images: true).absoluteString), Item(.web, "Videos about “\(q)”", "YouTube", target: Web.youtube(q).absoluteString)]
+    if let meaning { for k in out.indices { out[k].detail = meaning } }
     return out
   }
   func clips(_ q: String, _ n: Int) -> [Item] { index.clipboard?.search(q, limit: n).map(clip) ?? [] }
@@ -79,7 +88,7 @@ public final class SearchEngine: @unchecked Sendable {
     case .documents: return recent(.document, 50)
     case .images: return recent(.image, 50)
     case .files: return recent(KindMask(rawValue: ~(KindMask.folder.rawValue | KindMask.app.rawValue)), 50)
-    case .inside: return []
+    case .inside, .web: return []
     case .all:
       var out: [Item] = []; let top = index.usage.top(8).filter { FileManager.default.fileExists(atPath: $0) }.prefix(5)
       if !top.isEmpty { out.append(Item(.header, "Used Often")); out += top.map { p in index.apps.all.first { $0.path == p }.map(app) ?? Item(.file, (p as NSString).lastPathComponent, Self.pretty((p as NSString).deletingLastPathComponent), target: p) } }
