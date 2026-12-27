@@ -108,3 +108,12 @@ enum SystemSettings {
       .sorted { $0.1 > $1.1 }.map { Item(.setting, $0.0.0, "System Settings", target: "x-apple.systempreferences:" + $0.0.1) }
   }
 }
+
+/// Decides whether a left/right arrow switches section or moves the text cursor (nil).
+public enum SectionKeys {
+  public static func step(_ d: Int, length: Int, caret: Int, selected: Int, browsing: Bool) -> Int? {
+    if selected > 0 { return nil }
+    if d > 0 { return caret == length ? 1 : nil }
+    return caret == 0 || (browsing && caret == length) ? -1 : nil
+  }
+}

@@ -22,8 +22,10 @@ public final class IndexService: @unchecked Sendable {
   private func setStatus(_ s: String) { lock.lock(); _status = s; lock.unlock(); DispatchQueue.main.async { self.onChange?() } }
 
   public static var hasFullDiskAccess: Bool {
-    let fd = open(NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY); if fd >= 0 { close(fd); return true }; return false
+    canOpenAny(["/Library/Application Support/com.apple.TCC/TCC.db", NSHomeDirectory() + "/Library/Safari", NSHomeDirectory() + "/Library/Mail"])
   }
+  /// Several places only Full Disk Access unlocks, because macOS moves or removes them between versions.
+  public static func canOpenAny(_ paths: [String]) -> Bool { paths.contains { let fd = open($0, O_RDONLY); if fd >= 0 { close(fd) }; return fd >= 0 } }
   public func start() { watch(); work.async { self.scan() }; tick() }
 
   private func scan() {
@@ -34,7 +36,7 @@ public final class IndexService: @unchecked Sendable {
     for p in usage.top(500) { i.setBoost(path: p, UInt8(usage.boost(p))) }
     lock.lock(); _files = i; scanning = false; lastScan = Date(); dirty = true; lock.unlock()
     drain(); _ = files.save(to: snapshot); apps.reload()
-    NSLog("Blink: indexed %d items in %.1fs", files.count, Date().timeIntervalSince(t))
+    NSLog("Blink: indexed %d items in %.1fs, full access %d", files.count, Date().timeIntervalSince(t), Self.hasFullDiskAccess ? 1 : 0)
     setStatus(files.count.formatted() + " items"); readContents()
   }
   private func watch() {

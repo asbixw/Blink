@@ -38,6 +38,14 @@ func storeTests() {
     return ImageReader.describe(path: f)?.contains("Samarkand") == true }
 }
 func appTests() {
+  test("access check survives one missing location") { let d = tempDir(); return IndexService.canOpenAny([d + "/gone.db", d]) && !IndexService.canOpenAny([d + "/gone.db"]) }
+  func arrow(_ d: Int, _ len: Int, _ caret: Int, sel: Int = 0, browsing: Bool = false) -> Int? { SectionKeys.step(d, length: len, caret: caret, selected: sel, browsing: browsing) }
+  test("arrows switch sections when the box is empty") { arrow(1, 0, 0) == 1 && arrow(-1, 0, 0) == -1 }
+  test("right at the end of the text switches section") { arrow(1, 5, 5) == 1 }
+  test("arrows inside the text move the cursor") { arrow(1, 5, 2) == nil && arrow(-1, 5, 3) == nil && arrow(-1, 5, 5) == nil }
+  test("left goes back after switching with an arrow") { arrow(-1, 5, 5, browsing: true) == -1 }
+  test("left at the start of the text switches section") { arrow(-1, 5, 0) == -1 }
+  test("arrows leave selected text alone") { arrow(1, 5, 0, sel: 5) == nil && arrow(-1, 5, 0, sel: 5, browsing: true) == nil }
   test("a settings page matches without its hyphen") { s("Wi-Fi", "wifi") >= 900 }
   test("buried system files give way once real files match") {
     let real = ["/u/a.py", "/u/b.py", "/u/c.py", "/u/d.py"], junk = ["/u/.vscode/a.py", "/u/x/node_modules/a.py", "/u/Library/a.py"]

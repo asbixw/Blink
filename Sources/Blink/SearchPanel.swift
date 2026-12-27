@@ -6,7 +6,7 @@ import QuickLookUI
 final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
   private let engine: SearchEngine
   private let field = NSTextField(), table = ResultTable(), scroll = NSScrollView(), preview = PreviewPane(), chips = NSStackView(), hint = NSTextField(labelWithString: ""), empty = NSTextField(labelWithString: "")
-  private var items: [Item] = [], scope = Scope.all, generation = 0, moved = false
+  private var items: [Item] = [], scope = Scope.all, generation = 0, moved = false, browsing = false
   private let fast = DispatchQueue(label: "blink.fast", qos: .userInteractive), slow = DispatchQueue(label: "blink.slow", qos: .userInitiated)
   private let genLock = NSLock(); private var latest = 0
 
@@ -20,7 +20,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
   func present(query: String = "", scope s0: Scope = .all) {
-    field.stringValue = query; scope = s0; updateChips(); refresh()
+    field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh()
     let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
     setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
     makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
@@ -57,7 +57,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
       empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)])
     updateChips(); updateHint()
   }
-  private func updateHint() { hint.stringValue = "↩ Open    ⌘↩ Show in Finder    ⌘C Copy    ⇥ Next filter    esc Close          " + engine.index.status }
+  private func updateHint() { hint.stringValue = "↩ Open    ⌘↩ Show in Finder    ⌘C Copy    ← → Sections    esc Close          " + engine.index.status }
   private func updateChips() { for case let b as NSButton in chips.arrangedSubviews { let on = b.tag == scope.rawValue; b.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor; b.contentTintColor = on ? .white : .secondaryLabelColor } }
   @objc private func pick(_ b: NSButton) { scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
   private func cycle(_ d: Int) { let n = Scope.allCases.count; scope = Scope(rawValue: (scope.rawValue + d + n) % n)!; updateChips(); refresh() }
@@ -90,12 +90,16 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
 
   // MARK: keyboard
-  func controlTextDidChange(_ n: Notification) { refresh() }
+  func controlTextDidChange(_ n: Notification) { browsing = false; refresh() }
   func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
     switch sel {
     case #selector(moveDown(_:)): step(1); case #selector(moveUp(_:)): step(-1)
     case #selector(scrollPageDown(_:)), #selector(pageDown(_:)): step(8); case #selector(scrollPageUp(_:)), #selector(pageUp(_:)): step(-8)
     case #selector(insertNewline(_:)): open(reveal: false); case #selector(insertTab(_:)): cycle(1); case #selector(insertBacktab(_:)): cycle(-1)
+    case #selector(moveLeft(_:)), #selector(moveRight(_:)):
+      let s = textView.selectedRange()
+      guard !textView.hasMarkedText(), let d = SectionKeys.step(sel == #selector(moveRight(_:)) ? 1 : -1, length: (textView.string as NSString).length, caret: s.location, selected: s.length, browsing: browsing) else { return false }
+      browsing = true; cycle(d)
     case #selector(cancelOperation(_:)): dismiss()
     default: return false }
     return true
@@ -107,6 +111,8 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     case 36, 76: open(reveal: true); return true
     case 8: if let t = field.currentEditor(), t.selectedRange.length > 0 { t.copy(nil) } else { copyCurrent() }; return true
     case 13: dismiss(); return true
+    case 18, 19, 20, 21, 23, 22, 26, 28:   // 1...8 on the number row
+      scope = Scope(rawValue: [18, 19, 20, 21, 23, 22, 26, 28].firstIndex(of: e.keyCode)!)!; browsing = true; updateChips(); refresh(); return true
     default: return super.performKeyEquivalent(with: e) }
   }
   private func step(_ d: Int) {
