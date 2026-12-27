@@ -1,6 +1,7 @@
 import AppKit
 import BlinkCore
 import Carbon.HIToolbox
+import IOKit.hidsystem
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -63,15 +64,27 @@ enum Links {
 
 /// Moves ⌘Space from Spotlight to Blink while Blink runs, and hands it back on quit.
 enum HotKey {
+  /// The magnifier key (F4) goes straight to Spotlight and never arrives as a normal key press, so it is remapped to F18, which Blink listens for.
+  private static let searchUsages: [UInt64] = [0xC_0000_0221, 0xFF01_0000_0001], f18: UInt64 = 0x7_0000_006D
+  private static var searchKey: EventHotKeyRef?
+  private static func remapSearchKey(_ on: Bool) {
+    let c = IOHIDEventSystemClientCreateSimpleClient(kCFAllocatorDefault), k = "UserKeyMapping" as CFString, src = "HIDKeyboardModifierMappingSrc", dst = "HIDKeyboardModifierMappingDst"
+    var m = (IOHIDEventSystemClientCopyProperty(c, k) as? [[String: NSNumber]] ?? []).filter { !searchUsages.contains($0[src]?.uint64Value ?? 0) }   // keep other remaps
+    if on { m += searchUsages.map { [src: NSNumber(value: $0), dst: NSNumber(value: f18)] } }
+    if !IOHIDEventSystemClientSetProperty(c, k, m as CFArray) { NSLog("Blink: could not remap the search key") }
+  }
   private static var ref: EventHotKeyRef?, action: (() -> Void)?
   static func takeCommandSpace(_ f: @escaping () -> Void) {
     action = f; setSpotlight(false)
     var t = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in HotKey.action?(); return noErr }, 1, &t, nil, nil)
     let r = RegisterEventHotKey(UInt32(kVK_Space), UInt32(cmdKey), EventHotKeyID(signature: 0x424C_4E4B, id: 1), GetApplicationEventTarget(), 0, &ref)
-    if r != noErr { NSLog("Blink: hot key failed %d", r) }
+    let r2 = RegisterEventHotKey(UInt32(kVK_F18), 0, EventHotKeyID(signature: 0x424C_4E4B, id: 2), GetApplicationEventTarget(), 0, &searchKey)
+    if r != noErr || r2 != noErr { NSLog("Blink: hot key failed %d %d", r, r2) }
+    remapSearchKey(true)
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in remapSearchKey(true) }
   }
-  static func giveBack() { if let r = ref { UnregisterEventHotKey(r) }; setSpotlight(true) }
+  static func giveBack() { for r in [ref, searchKey] { if let r { UnregisterEventHotKey(r) } }; remapSearchKey(false); setSpotlight(true) }
   private static func setSpotlight(_ on: Bool) {
     let d = "com.apple.symbolichotkeys" as CFString, k = "AppleSymbolicHotKeys" as CFString
     guard var all = CFPreferencesCopyAppValue(k, d) as? [String: Any] else { return }   // never overwrite what could not be read

@@ -11,7 +11,7 @@ public final class IndexService: @unchecked Sendable {
   public let content = ContentStore(file: support + "/content.db"), clipboard = ClipboardStore(file: support + "/clipboard.db")
   public let usage = UsageStore(file: support + "/usage.json"), apps = AppCatalog()
   private let snapshot = support + "/files.idx", home = NSHomeDirectory()
-  private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .background)
+  private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .utility)
   private var _files: FileIndex, stream: FSEventStreamRef?, pending = Set<String>(), scanning = false, dirty = false, reading = false, lastScan = Date.distantPast
   private var _status = "Starting…"
   public var onChange: (() -> Void)?
@@ -86,14 +86,18 @@ public final class IndexService: @unchecked Sendable {
       for p in known.keys where !p.hasPrefix("photos://") && !f.contains(p) { store.remove(path: p) }
       var todo: [FileHit] = []
       for k in [KindMask.document, .image, .code] { todo += f.search("", kinds: k, limit: 60_000).filter { wanted($0) && known[$0.path] != Int($0.modified.timeIntervalSince1970) } }
-      for (n, h) in todo.enumerated() {
-        while ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { sleep(30) }
-        autoreleasepool {
-          var st = stat(); guard lstat(h.path, &st) == 0, st.st_flags & 0x4000_0000 == 0 else { return }   // cloud-only: do not download
-          let body = h.kind == .image ? ImageReader.describe(path: h.path) : TextExtractor.text(path: h.path)
-          store.put(path: h.path, modified: Int(h.modified.timeIntervalSince1970), body: body ?? "")
+      let list = todo, next = NSLock(); var taken = 0
+      DispatchQueue.concurrentPerform(iterations: 4) { _ in
+        while true {
+          next.lock(); let n = taken; taken += 1; next.unlock(); guard n < list.count else { return }; let h = list[n]
+          if n % 25 == 0 { setStatus("Reading contents: \(n.formatted()) of \(list.count.formatted())") }
+          while ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { sleep(30) }
+          autoreleasepool {
+            var st = stat(); guard lstat(h.path, &st) == 0, st.st_flags & 0x4000_0000 == 0 else { return }   // cloud-only: do not download
+            let body = h.kind == .image ? ImageReader.describe(path: h.path) : TextExtractor.text(path: h.path)
+            store.put(path: h.path, modified: Int(h.modified.timeIntervalSince1970), body: body ?? "")
+          }
         }
-        if n % 50 == 0 { setStatus("Reading contents: \(n.formatted()) of \(todo.count.formatted())") }
       }
       if !todo.isEmpty { NSLog("Blink: read contents of %d files", todo.count) }
       readPhotos(store, known)
