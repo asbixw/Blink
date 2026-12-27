@@ -1,13 +1,17 @@
 import Foundation
 
-/// What to offer when something other than plain typing goes into the search box.
+/// Turns what is pasted into the search box into a search.
 public enum Paste {
   public static func line(_ s: String) -> String { String(s.prefix(5000).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)).trimmingCharacters(in: .whitespaces) }
-  public static func items(words: [String], labels: [String]) -> [Item] {
-    let q = line(words.joined(separator: " "))
-    var out = [Item(.header, "Pasted Picture"), Item(.lens, "Look up this picture in Chrome", "Google opens; press ⌘V there to add the picture")]
-    if !q.isEmpty { out.append(Item(.web, "Google the text in this picture", "“\(q)”", target: Web.google(String(q.prefix(200))).absoluteString)) }
-    out += labels.prefix(2).map { Item(.web, "Search “\($0)”", "Google, from what the picture shows", target: Web.google($0).absoluteString) }
-    return out
+  /// A one-off page that hands the picture to Google's image search as soon as it opens.
+  public static func uploadPage(jpeg: Data) -> String {
+    """
+    <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Searching…</title><body style="font:16px system-ui;padding:40px">Searching Google for your picture…
+    <form id="f" method="post" enctype="multipart/form-data" action="https://lens.google.com/v3/upload"><input id="i" type="file" name="encoded_image" hidden></form>
+    <script>
+    const b = Uint8Array.from(atob("\(jpeg.base64EncodedString())"), c => c.charCodeAt(0)), d = new DataTransfer();
+    d.items.add(new File([b], "picture.jpg", {type: "image/jpeg"})); document.getElementById("i").files = d.files; document.getElementById("f").submit();
+    </script>
+    """
   }
 }
