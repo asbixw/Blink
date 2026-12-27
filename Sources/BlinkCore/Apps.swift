@@ -37,6 +37,7 @@ public final class AppCatalog: @unchecked Sendable {
     if w.contains(where: { $0.hasPrefix(q) }) { return 800 - min(n.count, 50) }
     if q.count > 1, String(w.compactMap(\.first)).hasPrefix(q) { return 780 }
     let parts = q.split(separator: " "); if parts.count > 1, parts.allSatisfy({ p in w.contains { $0.hasPrefix(p) } }) { return 760 }
+    if q.count > 2, n.filter({ $0.isLetter || $0.isNumber }).hasPrefix(q) { return 900 }
     if q.count > 1, n.contains(q) { return 500 }
     if q.count >= 4, ([n] + w).contains(where: { editDistance($0, q) <= 1 || (q.count >= 5 && $0.count > q.count && editDistance(String($0.prefix(q.count)), q) <= 1) }) { return 400 }
     return 0

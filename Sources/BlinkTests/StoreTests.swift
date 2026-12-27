@@ -38,6 +38,7 @@ func storeTests() {
     return ImageReader.describe(path: f)?.contains("Samarkand") == true }
 }
 func appTests() {
+  test("a settings page matches without its hyphen") { s("Wi-Fi", "wifi") >= 900 }
   test("buried system files give way once real files match") {
     let real = ["/u/a.py", "/u/b.py", "/u/c.py", "/u/d.py"], junk = ["/u/.vscode/a.py", "/u/x/node_modules/a.py", "/u/Library/a.py"]
     return SearchEngine.declutter(real + junk) { $0 } == real && SearchEngine.declutter(["/u/a.py"] + junk) { $0 }.count == 4 }

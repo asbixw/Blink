@@ -46,10 +46,12 @@ public final class SearchEngine: @unchecked Sendable {
     var apps = index.apps.search(q).map { ($0.0, $0.1 + 5 * index.usage.boost($0.0.path)) }.sorted { $0.1 > $1.1 }
     var files = f.search(q, limit: 60).filter { !($0.kind == .app && AppCatalog.folders.contains(($0.path as NSString).deletingLastPathComponent)) }
     files = Self.declutter(files) { $0.path }
-    if let a = apps.first, a.1 + 250 >= files.first?.score ?? 0 { out += [Item(.header, "Top Hit"), app(a.0)]; apps.removeFirst() }
+    var s = SystemSettings.search(q); let named = s.first.map { AppCatalog.score(name: $0.title, query: foldText(q)) >= 850 } ?? false
+    if named, (apps.first?.1 ?? 0) < 850 { out += [Item(.header, "Top Hit"), s.removeFirst()] }
+    else if let a = apps.first, a.1 + 250 >= files.first?.score ?? 0 { out += [Item(.header, "Top Hit"), app(a.0)]; apps.removeFirst() }
     else if let h = files.first, h.score > 0 { out += [Item(.header, "Top Hit"), file(h)]; files.removeFirst() }
     if !apps.isEmpty { out.append(Item(.header, "Applications")); out += apps.prefix(5).map { app($0.0) } }
-    let s = SystemSettings.search(q); if !s.isEmpty { out.append(Item(.header, "System Settings")); out += s.prefix(3) }
+    if !s.isEmpty { out.append(Item(.header, "System Settings")); out += s.prefix(3) }
     if !files.isEmpty { out.append(Item(.header, "Files & Folders")); out += files.prefix(12).map(file) }
     return out
   }
