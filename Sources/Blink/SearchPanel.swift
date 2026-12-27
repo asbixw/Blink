@@ -79,7 +79,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     }
   }
   private func apply(_ r: [Item], final: Bool) {
-    let ready = CACurrentMediaTime(); defer { if let f = onApplied { onApplied = nil; table.layoutSubtreeIfNeeded(); displayIfNeeded(); CATransaction.flush(); f(ready, CACurrentMediaTime()) } }
+    let ready = CACurrentMediaTime(); defer { if let f = onApplied { onApplied = nil; let a = CACurrentMediaTime(); table.layoutSubtreeIfNeeded(); let b = CACurrentMediaTime(); displayIfNeeded(); let c = CACurrentMediaTime(); CATransaction.flush(); let d = CACurrentMediaTime(); steps.append([a - ready, b - a, c - b, d - c].map { $0 * 1000 }); f(ready, d) } }
     items = r; table.reloadData(); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : scope == .web ? "Type a word or question, then press Return to search in Chrome" : "Nothing here yet") : "No results"
     if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0) } else if final { preview.show(nil, engine) }
   }
@@ -91,18 +91,20 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
 
   // MARK: timing (blink://bench types these words into the real window and writes bench.txt)
+  private var steps: [[Double]] = []
   private var onApplied: ((Double, Double) -> Void)?
   func benchmark() {
-    var steps: [String] = []; for w in ["telegram", "trash", "ielts writing", "downloads", "math", "readme.md"] { for n in 1...w.count { steps.append(String(w.prefix(n))) } }
+    var typed: [String] = []; for w in ["telegram", "trash", "ielts writing", "downloads", "math", "readme.md"] { for n in 1...w.count { typed.append(String(w.prefix(n))) } }
     present(); var out: [(String, Double, Double)] = []
     func next(_ k: Int) {
-      guard k < steps.count else {
+      guard k < typed.count else {
         func stat(_ v: [Double]) -> String { let s = v.sorted(); return String(format: "median %.2f ms, 95%% %.2f ms, worst %.2f ms", s[s.count / 2], s[s.count * 95 / 100], s.last!) }
-        let t = "results ready: \(stat(out.map(\.1)))\non screen: \(stat(out.map(\.2)))\n" + out.map { String(format: "%-14@ %6.2f %6.2f", $0.0 as NSString, $0.1, $0.2) }.joined(separator: "\n") + "\n"
+        let parts = ["reload", "layout", "draw", "commit"].enumerated().map { i, n in "\(n) \(stat(self.steps.map { $0[i] }))" }.joined(separator: "\n"); self.steps = []
+        let t = parts + "\nresults ready: \(stat(out.map(\.1)))\non screen: \(stat(out.map(\.2)))\n" + out.map { String(format: "%-14@ %6.2f %6.2f", $0.0 as NSString, $0.1, $0.2) }.joined(separator: "\n") + "\n"
         try? t.write(toFile: IndexService.support + "/bench.txt", atomically: true, encoding: .utf8); dismiss(); return
       }
-      let t0 = CACurrentMediaTime(); onApplied = { a, b in out.append((steps[k], (a - t0) * 1000, (b - t0) * 1000)); DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { next(k + 1) } }
-      field.stringValue = steps[k]; refresh()
+      let t0 = CACurrentMediaTime(); onApplied = { a, b in out.append((typed[k], (a - t0) * 1000, (b - t0) * 1000)); DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { next(k + 1) } }
+      field.stringValue = typed[k]; refresh()
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { next(0) }
   }
@@ -195,8 +197,8 @@ final class ResultTable: NSTableView { override var acceptsFirstResponder: Bool 
 
 final class HeaderCell: NSTableCellView {
   let label = NSTextField(labelWithString: "")
-  init() { super.init(frame: .zero); identifier = .init("h"); label.font = .systemFont(ofSize: 11, weight: .semibold); label.textColor = .secondaryLabelColor; label.translatesAutoresizingMaskIntoConstraints = false; addSubview(label)
-    NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6), label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)]) }
+  init() { super.init(frame: .zero); identifier = .init("h"); label.font = .systemFont(ofSize: 11, weight: .semibold); label.textColor = .secondaryLabelColor; addSubview(label) }
+  override func layout() { super.layout(); label.frame = NSRect(x: 4, y: 4, width: bounds.width - 8, height: 15) }
   required init?(coder: NSCoder) { nil }
 }
 
@@ -212,14 +214,14 @@ final class RowCell: NSTableCellView {
   private let icon = NSImageView(), name = NSTextField(labelWithString: ""), sub = NSTextField(labelWithString: ""); private var token = ""
   init() {
     super.init(frame: .zero); identifier = .init("r"); name.lineBreakMode = .byTruncatingMiddle; sub.lineBreakMode = .byTruncatingMiddle; sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabelColor; icon.imageScaling = .scaleProportionallyUpOrDown
-    for v in [icon, name, sub] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }; for l in [name, sub] { l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
-    textField = name
-    NSLayoutConstraint.activate([icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 30), icon.heightAnchor.constraint(equalToConstant: 30),
-      name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10), name.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6), name.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-      sub.leadingAnchor.constraint(equalTo: name.leadingAnchor), sub.trailingAnchor.constraint(equalTo: name.trailingAnchor), sub.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 1)])
+    for v in [icon, name, sub] as [NSView] { addSubview(v) }; textField = name
   }
+  // plain frames: constraint solving for every row was most of the drawing time
+  override func layout() { super.layout(); let w = max(0, bounds.width - 52); icon.frame = NSRect(x: 6, y: 7, width: 30, height: 30); name.frame = NSRect(x: 44, y: 20, width: w, height: 19); sub.frame = NSRect(x: 44, y: 5, width: w, height: 15) }
   required init?(coder: NSCoder) { nil }
+  private var filled = ""
   func fill(_ i: Item, query: String) {
+    let sig = "\(i.kind)|\(i.title)|\(i.subtitle)|\(i.target.prefix(200))|\(query)"; if sig == filled { return }; filled = sig
     let inside = i.kind == .inside || i.kind == .photo
     name.attributedStringValue = Self.mark(i.title, inside ? "" : query, 14); sub.stringValue = i.subtitle; if inside { sub.attributedStringValue = Self.mark(i.subtitle, query, 11, .secondaryLabelColor) }
     token = i.target; icon.contentTintColor = .controlAccentColor

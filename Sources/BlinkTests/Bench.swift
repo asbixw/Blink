@@ -1,15 +1,14 @@
 import Foundation
 import BlinkCore
 
+/// swift run -c release BlinkTests bench: types words letter by letter against the live index.
 func bench() {
-  let home = NSHomeDirectory(), t = Date(), i = FileIndex()
-  i.scan(roots: [home, "/Applications", "/System/Applications", "/Library", "/Users/Shared", "/opt", "/usr/local"])
-  print(String(format: "scan: %d items in %.2fs", i.count, Date().timeIntervalSince(t)))
-  let f = NSTemporaryDirectory() + "bench.idx"; var s = Date(); _ = i.save(to: f); print(String(format: "save %.0fms", Date().timeIntervalSince(s) * 1000))
-  s = Date(); let j = FileIndex(snapshot: f)!; print(String(format: "load %.0fms", Date().timeIntervalSince(s) * 1000)); try? FileManager.default.removeItem(atPath: f)
-  for q in ["a", "main", "todo list", "orbit index", "anatomy", "readme.md", "chrome", "qzxjwv", "presentaton", "дек"] {
-    var ms: [Double] = [], r: [FileHit] = []
-    for _ in 0..<15 { let s = Date(); r = j.search(q, limit: 50); ms.append(Date().timeIntervalSince(s) * 1000) }
-    ms.sort(); print(String(format: "%-12@ median %5.1fms  worst %5.1fms  %d hits", q as NSString, ms[7], ms[14], r.count)); for h in r.prefix(3) { print("     \(h.score) \(h.path.replacingOccurrences(of: home, with: "~"))") }
+  let s = IndexService(); s.history.reload(); let e = SearchEngine(index: s), f = s.files
+  func time(_ n: String, _ body: (String) -> Void) {
+    var v: [Double] = []
+    for _ in 0..<5 { for w in ["telegram", "trash", "ielts writing", "downloads", "math", "readme.md"] { for k in 1...w.count { let q = String(w.prefix(k)), t = DispatchTime.now().uptimeNanoseconds; body(q); v.append(Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6) } } }
+    v.sort(); print(String(format: "%-10@ median %6.3f ms  95%% %6.3f  worst %6.3f", n as NSString, v[v.count / 2], v[v.count * 95 / 100], v.last!))
   }
+  print("\(f.count) items")
+  time("names") { _ = f.search($0, limit: 60) }; time("apps") { _ = s.apps.search($0) }; time("places") { _ = Places.search($0) }; time("maths") { _ = Calculator.evaluate($0) }; time("all") { _ = e.instant($0, scope: .all) }; time("contents") { _ = e.deep($0, scope: .all) }
 }

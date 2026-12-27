@@ -26,6 +26,8 @@ struct CSIndex {
   uint64_t *size; uint16_t *kind; uint8_t *flags, *noise, *boost, *depth;
   char *raw, *fold; size_t rawLen, rawCap, foldLen, foldCap;
   int32_t *hash; uint32_t hcap; bool skipLib;
+  int32_t *dirs; uint32_t nd, dcap;                 // directories in index order
+  pthread_mutex_t cm; char ctok[64]; size_t cl; uint32_t *cand, cn, cbase, ccap;   // names matched by the previous query
 };
 
 // ---- text folding -------------------------------------------------------
@@ -110,13 +112,13 @@ static void grow(CSIndex *x, uint32_t want) {
   x->rawOff = xr(x->rawOff, ((size_t)c + 1) * 4); x->foldOff = xr(x->foldOff, ((size_t)c + 1) * 4); x->cap = c;
 }
 CSIndex *cs_new(void) {
-  CSIndex *x = calloc(1, sizeof *x); pthread_rwlock_init(&x->lock, NULL); grow(x, 1024); x->rawOff[0] = x->foldOff[0] = 0;
+  CSIndex *x = calloc(1, sizeof *x); pthread_rwlock_init(&x->lock, NULL); pthread_mutex_init(&x->cm, NULL); grow(x, 1024); x->rawOff[0] = x->foldOff[0] = 0;
   x->hcap = 4096; x->hash = malloc(x->hcap * 4); memset(x->hash, 0xFF, x->hcap * 4); return x;
 }
 void cs_free(CSIndex *x) {
   if (!x) return;
   free(x->rawOff); free(x->foldOff); free(x->mtime); free(x->parent); free(x->first); free(x->next); free(x->size); free(x->kind);
-  free(x->flags); free(x->noise); free(x->boost); free(x->depth); free(x->raw); free(x->fold); free(x->hash); pthread_rwlock_destroy(&x->lock); free(x);
+  free(x->flags); free(x->noise); free(x->boost); free(x->depth); free(x->raw); free(x->fold); free(x->hash); free(x->dirs); free(x->cand); pthread_mutex_destroy(&x->cm); pthread_rwlock_destroy(&x->lock); free(x);
 }
 void cs_skip_library(CSIndex *x, bool on) { x->skipLib = on; }
 uint32_t cs_dead(CSIndex *x) { return x->dead; }
@@ -142,6 +144,7 @@ static int32_t child(CSIndex *x, int32_t p, const char *n, size_t l) {
   }
   return -1;
 }
+static void add_dir(CSIndex *x, int32_t i) { if (x->nd == x->dcap) { x->dcap = x->dcap ? x->dcap * 2 : 1024; x->dirs = xr(x->dirs, (size_t)x->dcap * 4); } x->dirs[x->nd++] = i; }
 static int32_t append(CSIndex *x, int32_t p, const char *n, size_t l, bool dir, uint32_t mt, uint64_t sz) {
   grow(x, x->n + 1); if (x->n * 2 >= x->hcap) rehash(x, x->n * 2);
   if (x->rawLen + l + 1 > x->rawCap) { x->rawCap = (x->rawCap + l + 1) * 2 + 65536; x->raw = xr(x->raw, x->rawCap); }
@@ -155,7 +158,7 @@ static int32_t append(CSIndex *x, int32_t p, const char *n, size_t l, bool dir, 
   x->depth[i] = p < 0 ? 0 : (x->depth[p] < 250 ? x->depth[p] + 1 : 250);
   x->flags[i] = (dir ? F_DIR : 0) | (dir && (noDescend(fn, fl) || (x->skipLib && p >= 0 && x->parent[p] < 0 && fl == 7 && !memcmp(fn, "Library", 7))) ? F_NODESCEND : 0);
   if (p >= 0) { x->next[i] = x->first[p]; x->first[p] = i; }
-  hput(x, i); return i;
+  hput(x, i); if (dir) add_dir(x, i); return i;
 }
 static void kill_tree(CSIndex *x, int32_t i) {
   if (x->flags[i] & F_DEAD) return; x->flags[i] |= F_DEAD; x->dead++;
@@ -346,39 +349,81 @@ static void heap_put(CSHit *h, int *n, int lim, CSHit v) {
   int i = 0; for (;;) { int c = 2 * i + 1; if (c >= lim) break; if (c + 1 < lim && worse(h[c + 1], h[c])) c++; if (!worse(h[c], v)) break; h[i] = h[c]; i = c; } h[i] = v;
 }
 static int cmpHit(const void *a, const void *b) { return worse(*(const CSHit *)a, *(const CSHit *)b) ? 1 : -1; }
+typedef struct { uint32_t kinds, now; const char *ext; size_t el, total; int nt; } Ask;
+// base: summed match quality of the words
+static inline void consider(CSIndex *x, const Ask *a, uint32_t i, int base, CSHit *h, int *n, int lim) {
+  uint32_t kind = x->kind[i]; if ((x->flags[i] & F_DEAD) || !(kind & a->kinds) || x->parent[i] < 0) return;
+  uint32_t fs = x->foldOff[i], fl = x->foldOff[i + 1] - 1 - fs;
+  if (a->el && !(fl > a->el && x->fold[fs + fl - a->el - 1] == '.' && !memcmp(x->fold + fs + fl - a->el, a->ext, a->el))) return;
+  int s = base; if (a->nt) s = s / a->nt + (int)(200 * (a->total > fl ? fl : a->total) / (fl ? fl : 1));
+  uint32_t age = a->now > x->mtime[i] ? a->now - x->mtime[i] : 0;
+  s += age < 86400 ? 70 : age < 604800 ? 50 : age < 2592000 ? 30 : age < 31536000 ? 10 : 0;
+  if (!a->nt) s += (int)(x->mtime[i] / 600 - 2000000);           // no words: newest first
+  s -= x->noise[i] == 2 ? 650 : x->noise[i] == 1 ? 450 : 0; s -= 5 * (x->depth[i] < 20 ? x->depth[i] : 20); s += kind == CS_APP ? 150 : kind == CS_FOLDER ? 25 : 0;
+  if (x->boost[i]) s += 5 * x->boost[i]; else s -= kind == CS_CODE ? 220 : kind == CS_OTHER ? 120 : 0;   // never opened by the user
+  heap_put(h, n, lim, (CSHit){(int32_t)i, s});
+}
+static uint8_t quality(CSIndex *x, uint32_t i, const char *t, size_t l) {
+  const char *b = x->fold + x->foldOff[i], *end = x->fold + x->foldOff[i + 1] - 1; uint8_t best = Q_NONE;
+  for (const char *p = b; p + l <= end; p++) {
+    if (*p != t[0] || memcmp(p, t, l)) continue;
+    if (p == b) return p + l == end ? Q_EXACT : p[l] == '.' && !memchr(p + l + 1, '.', (size_t)(end - p) - l - 1) ? Q_STEM : Q_PREFIX;
+    if (!alnumb((uint8_t)p[-1])) return Q_WORD; best = Q_SUB;
+  }
+  return best;
+}
+enum { P = 16 };
+static int gather(CSHit *heaps, const int *cnt, int limit, CSHit *out) {
+  CSHit *all = malloc(sizeof(CSHit) * (size_t)limit * P); int k = 0; for (int c = 0; c < P; c++) for (int j = 0; j < cnt[c]; j++) all[k++] = heaps[(size_t)limit * c + j];
+  qsort(all, k, sizeof(CSHit), cmpHit); if (k > limit) k = limit; memcpy(out, all, sizeof(CSHit) * k); free(all); return k;
+}
+// One word. Every name matching "tele" also matched "tel", so the next letter only re-checks the previous matches. Caller holds cm.
+static int search_one(CSIndex *x, const char *t, size_t l, const Ask *ask, CSHit *out, int limit) {
+  uint32_t n = x->n; if (x->ccap < n) { x->ccap = n + n / 8; x->cand = xr(x->cand, (size_t)x->ccap * 4); }
+  bool narrow = x->cl && l >= x->cl && !memcmp(x->ctok, t, x->cl) && x->cbase <= n;
+  if (narrow) for (uint32_t i = x->cbase; i < n; i++) x->cand[x->cn++] = i;
+  uint32_t span = narrow ? x->cn : n, *cand = x->cand; int parts = narrow && span < 3000 ? 1 : P; uint32_t step = span / parts + 1;
+  CSHit *heaps = malloc(sizeof(CSHit) * (size_t)limit * P); int cnt[P] = {0}; uint32_t kept[P] = {0}; int *cntp = cnt; uint32_t *kp = kept;
+  uint8_t *q = narrow ? NULL : calloc(n, 1);
+  void (^part)(size_t) = ^(size_t c) {
+    uint32_t lo = (uint32_t)c * step, hi = lo + step < span ? lo + step : span, w = lo; if (lo >= hi) return; CSHit *h = heaps + (size_t)limit * c;
+    if (narrow) { for (uint32_t k = lo; k < hi; k++) { uint32_t i = cand[k]; uint8_t v = quality(x, i, t, l); if (v) { cand[w++] = i; consider(x, ask, i, points[v], h, &cntp[c], limit); } } }
+    else {
+      match_exact(x, t, l, lo, hi, q);
+      for (uint32_t i = lo; i < hi;) { uint64_t z; if (i + 8 <= hi && (memcpy(&z, q + i, 8), !z)) { i += 8; continue; } if (q[i]) { cand[w++] = i; consider(x, ask, i, points[q[i]], h, &cntp[c], limit); } i++; }
+    }
+    kp[c] = w - lo;
+  };
+  if (parts == 1) part(0); else dispatch_apply(P, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), part);
+  uint32_t w = 0; for (int c = 0; c < parts; c++) if (kept[c]) { memmove(cand + w, cand + (size_t)c * step, (size_t)kept[c] * 4); w += kept[c]; }
+  x->cn = w; x->cbase = n; x->cl = l; memcpy(x->ctok, t, l);
+  int k = gather(heaps, cnt, limit, out); free(heaps); free(q); return k;
+}
 int cs_search(CSIndex *x, const char *const *tok, int nt, uint32_t kinds, const char *ext, bool fuzzy, CSHit *out, int limit) {
   if (nt > 8) nt = 8; if (limit < 1 || !x->n) return 0;
-  uint32_t n = x->n; uint8_t *q = calloc((size_t)n * (nt ? nt : 1), 1), *m = malloc(n); size_t tlv[8], *tl = tlv; size_t total = 0;
-  for (int t = 0; t < nt; t++) total += tl[t] = strlen(tok[t]);
-  enum { P = 16 }; uint32_t step = n / P + 1; dispatch_queue_t dq = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+  uint32_t n = x->n; size_t tlv[8], *tl = tlv, total = 0; for (int t = 0; t < nt; t++) total += tl[t] = strlen(tok[t]);
+  Ask askv = {kinds, (uint32_t)time(NULL), ext, ext ? strlen(ext) : 0, total, nt}, *ask = &askv;
+  if (nt == 1 && !fuzzy && tl[0] > 0 && tl[0] < sizeof x->ctok) { pthread_mutex_lock(&x->cm); int k = search_one(x, tok[0], tl[0], ask, out, limit); pthread_mutex_unlock(&x->cm); return k; }
+  uint8_t *q = calloc((size_t)n * (nt ? nt : 1), 1), *own = malloc(n); uint32_t step = n / P + 1; dispatch_queue_t dq = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
   dispatch_apply(P, dq, ^(size_t c) {
     uint32_t lo = (uint32_t)c * step, hi = lo + step < n ? lo + step : n; if (lo >= hi) return;
     for (int t = 0; t < nt; t++) { uint8_t *qt = q + (size_t)n * t; if (tl[t]) match_exact(x, tok[t], tl[t], lo, hi, qt); if (fuzzy && tl[t] >= 5) match_fuzzy(x, tok[t], tl[t], lo, hi, qt); }
-    for (uint32_t i = lo; i < hi; i++) { uint8_t b = 0; for (int t = 0; t < nt; t++) b |= (q[(size_t)n * t + i] != 0) << t; m[i] = b; }
+    memset(own + lo, 0, hi - lo); for (int t = 0; t < nt; t++) { const uint8_t *qt = q + (size_t)n * t; uint8_t bit = (uint8_t)(1u << t); for (uint32_t i = lo; i < hi; i++) own[i] |= qt[i] ? bit : 0; }
   });
-  uint8_t full = (uint8_t)((1u << nt) - 1);
-  uint8_t *acc = m; uint8_t *own = NULL;
-  if (nt > 1) { own = malloc(n); memcpy(own, m, n); for (uint32_t i = 0; i < n; i++) if (x->parent[i] >= 0) acc[i] |= acc[x->parent[i]]; }
-  CSHit *heaps = malloc(sizeof(CSHit) * (size_t)limit * P); int cnt[P] = {0}; int *cntp = cnt; uint32_t now = (uint32_t)time(NULL); size_t el = ext ? strlen(ext) : 0;
+  uint8_t full = (uint8_t)((1u << nt) - 1), *acc = NULL;
+  if (nt > 1) {   // words found in parent folders count too; only directories pass matches down
+    acc = malloc(n); for (uint32_t k = 0; k < x->nd; k++) { int32_t d = x->dirs[k], p = x->parent[d]; acc[d] = own[d] | (p >= 0 ? acc[p] : 0); }
+  }
+  CSHit *heaps = malloc(sizeof(CSHit) * (size_t)limit * P); int cnt[P] = {0}; int *cntp = cnt;
   dispatch_apply(P, dq, ^(size_t c) {
     uint32_t lo = (uint32_t)c * step, hi = lo + step < n ? lo + step : n; CSHit *h = heaps + (size_t)limit * c;
     for (uint32_t i = lo; i < hi; i++) {
-      if (acc[i] != full || (nt > 1 && !own[i]) || (x->flags[i] & F_DEAD) || !(x->kind[i] & kinds) || x->parent[i] < 0) continue;
-      uint32_t fs = x->foldOff[i], fl = x->foldOff[i + 1] - 1 - fs;
-      if (el && !(fl > el && x->fold[fs + fl - el - 1] == '.' && !memcmp(x->fold + fs + fl - el, ext, el))) continue;
+      if (nt) { if (!own[i]) continue; if (own[i] != full && !(acc && x->parent[i] >= 0 && (own[i] | acc[x->parent[i]]) == full)) continue; }
       int s = 0; for (int t = 0; t < nt; t++) { uint8_t v = q[(size_t)n * t + i]; s += v ? points[v] : 60; }
-      if (nt) s = s / nt + (int)(200 * (total > fl ? fl : total) / (fl ? fl : 1));
-      uint32_t age = now > x->mtime[i] ? now - x->mtime[i] : 0;
-      s += age < 86400 ? 70 : age < 604800 ? 50 : age < 2592000 ? 30 : age < 31536000 ? 10 : 0;
-      if (!nt) s += (int)(x->mtime[i] / 600 - 2000000);           // no words: newest first
-      s -= x->noise[i] == 2 ? 650 : x->noise[i] == 1 ? 450 : 0; s -= 5 * (x->depth[i] < 20 ? x->depth[i] : 20); s += x->kind[i] == CS_APP ? 150 : x->kind[i] == CS_FOLDER ? 25 : 0;
-      if (x->boost[i]) s += 5 * x->boost[i]; else s -= x->kind[i] == CS_CODE ? 220 : x->kind[i] == CS_OTHER ? 120 : 0;   // never opened by the user
-      heap_put(h, &cntp[c], limit, (CSHit){(int32_t)i, s});
+      consider(x, ask, i, s, h, &cntp[c], limit);
     }
   });
-  CSHit *all = malloc(sizeof(CSHit) * (size_t)limit * P); int k = 0; for (int c = 0; c < P; c++) for (int j = 0; j < cnt[c]; j++) all[k++] = heaps[(size_t)limit * c + j];
-  qsort(all, k, sizeof(CSHit), cmpHit); if (k > limit) k = limit; memcpy(out, all, sizeof(CSHit) * k);
-  free(all); free(heaps); free(q); free(m); free(own); return k;
+  int k = gather(heaps, cnt, limit, out); free(heaps); free(q); free(own); free(acc); return k;
 }
 
 // ---- snapshot -----------------------------------------------------------
@@ -398,5 +443,6 @@ CSIndex *cs_load(const char *file) {
   CSIndex *x = cs_new(); grow(x, h.n); size_t n = x->n = h.n; x->dead = h.dead; x->rawLen = h.rawLen; x->foldLen = h.foldLen; x->rawCap = h.rawLen + 64; x->foldCap = h.foldLen + 128; x->raw = xr(x->raw, x->rawCap); x->fold = xr(x->fold, x->foldCap);
 #define R(p, c) ok = ok && fread(p, sizeof *(p), c, f) == (c)
   R(x->rawOff, n + 1); R(x->foldOff, n + 1); R(x->mtime, n); R(x->parent, n); R(x->first, n); R(x->next, n); R(x->size, n); R(x->kind, n); R(x->flags, n); R(x->noise, n); R(x->boost, n); R(x->depth, n); R(x->raw, x->rawLen); R(x->fold, x->foldLen);
-  fclose(f); if (!ok) { cs_free(x); return NULL; } rehash(x, (uint32_t)n); return x;
+  fclose(f); if (!ok) { cs_free(x); return NULL; } rehash(x, (uint32_t)n); for (uint32_t i = 0; i < n; i++) if (x->flags[i] & F_DIR) add_dir(x, (int32_t)i);
+  return x;
 }
