@@ -195,8 +195,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
       dismiss(); DispatchQueue.global().async { var e: NSDictionary?; NSAppleScript(source: "tell application \"Photos\"\nactivate\nspotlight media item id \"\(id)\"\nend tell")?.executeAndReturnError(&e); if e != nil { DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Photos.app")) } } }; return
     case .clip(let id, let image):
       if image, let d = engine.index.clipboard?.image(id: id) { let p = NSPasteboard.general; p.clearContents(); p.setData(d, forType: .png) } else { toPasteboard(i.target) }
-    case .calc, .copyText: toPasteboard(i.target)
-    case .findText: endPicture(); scope = .all; updateChips(); field.stringValue = i.target; refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil); return
+    case .calc: toPasteboard(i.target)
     case .lens:
       if lensNeedsCopy, let pic = picture { let p = NSPasteboard.general; p.clearContents(); p.writeObjects([pic]) }
       dismiss(); openInChrome(URL(string: "https://www.google.com/?olud")!); return
@@ -213,7 +212,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   }
   private func copyCurrent() {
     guard let i = current else { return }
-    switch i.kind { case .app, .file, .inside: let p = NSPasteboard.general; p.clearContents(); p.writeObjects([URL(fileURLWithPath: i.target) as NSURL]); dismiss(); case .clip, .calc, .copyText: open(reveal: false); default: toPasteboard(i.title); dismiss() }
+    switch i.kind { case .app, .file, .inside: let p = NSPasteboard.general; p.clearContents(); p.writeObjects([URL(fileURLWithPath: i.target) as NSURL]); dismiss(); case .clip, .calc: open(reveal: false); default: toPasteboard(i.title); dismiss() }
   }
 
   // MARK: table
@@ -277,7 +276,7 @@ final class RowCell: NSTableCellView {
     switch i.kind {
     case .app, .file, .inside: let t = token; if let ready = Icons.ready(t) { icon.image = ready; break }; icon.image = nil; Icons.load(t) { [weak self] img in if self?.token == t { self?.icon.image = img } }
     case .clip(_, let im): icon.image = Icons.symbol(im ? "photo" : "doc.on.clipboard"); case .setting: icon.image = Icons.symbol("gearshape.fill"); case .calc: icon.image = Icons.symbol("equal.square.fill")
-    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .lens: icon.image = Icons.symbol("camera.viewfinder"); case .findText: icon.image = Icons.symbol("doc.text.magnifyingglass"); case .copyText: icon.image = Icons.symbol("text.viewfinder"); case .header: break }
+    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .lens: icon.image = Icons.symbol("camera.viewfinder"); case .header: break }
   }
   static func mark(_ s: String, _ q: String, _ size: CGFloat, _ color: NSColor = .labelColor) -> NSAttributedString {
     let a = NSMutableAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color]); let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle; a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))

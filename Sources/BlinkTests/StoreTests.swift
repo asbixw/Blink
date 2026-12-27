@@ -39,10 +39,10 @@ func storeTests() {
 }
 func appTests() {
   test("pasted text becomes one tidy line") { Paste.line("  what is\n\tobliterate \r\n") == "what is obliterate" && Paste.line(String(repeating: "word ", count: 500)).count <= 300 }
-  test("a pasted picture offers its words, the Mac, and Google") {
+  test("a pasted picture offers only web lookups, the picture itself first") {
     let i = Paste.items(words: ["Boarding pass", "Samarkand"], labels: ["document"])
-    return i[1].kind == .web && i[1].target.contains("Boarding%20pass%20Samarkand") && i.contains { $0.kind == .findText } && i.contains { $0.kind == .copyText && $0.target == "Boarding pass\nSamarkand" } && i.contains { $0.kind == .lens } }
-  test("a picture without words still offers what it shows") { let i = Paste.items(words: [], labels: ["dog", "grass"]); return i.contains { $0.kind == .lens } && i.contains { $0.kind == .web && $0.title.contains("dog") } && !i.contains { $0.kind == .copyText } }
+    return i[1].kind == .lens && i[2].target.contains("Boarding%20pass%20Samarkand") && i.dropFirst().allSatisfy { $0.kind == .lens || $0.kind == .web } }
+  test("a picture without words still offers what it shows") { let i = Paste.items(words: [], labels: ["dog", "grass"]); return i[1].kind == .lens && i.contains { $0.kind == .web && $0.title.contains("dog") } }
   func pos(_ i: FileIndex, _ q: String) -> String? { i.search(q, limit: 5).first?.path }
   test("a document you opened beats a code file with the exact name") {
     let i = FileIndex(); ["/u/plan.rb", "/u/plan for school.pdf"].forEach { i.add(path: $0) }; i.setBoosts(["/u/plan for school.pdf": 40]); return pos(i, "plan") == "/u/plan for school.pdf" }

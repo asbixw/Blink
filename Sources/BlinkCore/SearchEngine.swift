@@ -5,7 +5,7 @@ public enum Scope: Int, CaseIterable, Sendable {
   public var title: String { ["All", "Chrome", "Apps", "Files", "Folders", "Documents", "Images", "Inside Files", "Clipboard"][rawValue] }
 }
 public struct Item: Sendable {
-  public enum Kind: Sendable, Equatable { case header, app, file, inside, photo, clip(Int, image: Bool), setting, calc, web, notice, lens, findText, copyText }
+  public enum Kind: Sendable, Equatable { case header, app, file, inside, photo, clip(Int, image: Bool), setting, calc, web, notice, lens }
   public var kind: Kind, title: String, subtitle = "", target = "", date: Date?, size: UInt64?, detail = ""
   public init(_ k: Kind, _ t: String, _ s: String = "", target: String = "", date: Date? = nil, size: UInt64? = nil) { kind = k; title = t; subtitle = s; self.target = target; self.date = date; self.size = size }
 }
