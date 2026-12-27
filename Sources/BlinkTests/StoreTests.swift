@@ -1,0 +1,54 @@
+import AppKit
+import BlinkCore
+
+func storeTests() {
+  func store() -> ContentStore { ContentStore(file: tempDir() + "/c.db")! }
+  test("finds words inside a document, with a snippet") {
+    let s = store(); s.put(path: "/u/a.txt", modified: 1, body: "The quarterly invoice was paid in Tashkent"); let r = s.search("invoice tash", limit: 5)
+    return r.count == 1 && r[0].path == "/u/a.txt" && r[0].snippet.contains("invoice") }
+  test("cyrillic text inside documents") { let s = store(); s.put(path: "/u/a.txt", modified: 1, body: "Договор аренды"); return s.search("договор", limit: 5).count == 1 }
+  test("re-indexing replaces the old text") {
+    let s = store(); s.put(path: "/u/a", modified: 1, body: "alpha"); s.put(path: "/u/a", modified: 2, body: "beta")
+    return s.search("alpha", limit: 5).isEmpty && s.search("beta", limit: 5).count == 1 && s.modified(path: "/u/a") == 2 }
+  test("removed documents disappear") { let s = store(); s.put(path: "/u/a", modified: 1, body: "alpha"); s.remove(path: "/u/a"); return s.search("alpha", limit: 5).isEmpty }
+  test("quotes and operators in a query are harmless") {
+    let s = store(); s.put(path: "/u/a", modified: 1, body: "say hello AND goodbye"); return s.search("\"hello\" AND (", limit: 5).count == 1 && s.search("\" * (", limit: 5).isEmpty }
+  func clips() -> ClipboardStore { ClipboardStore(file: tempDir() + "/k.db", limit: 3)! }
+  test("clipboard returns newest first") { let c = clips(); c.add(text: "one", app: nil); c.add(text: "two", app: nil); return c.search("", limit: 9).map(\.text) == ["two", "one"] }
+  test("copying the same thing again moves it up instead of duplicating") {
+    let c = clips(); c.add(text: "one", app: nil); c.add(text: "two", app: nil); c.add(text: "one", app: nil); return c.search("", limit: 9).map(\.text) == ["one", "two"] }
+  test("clipboard history stays within its limit") { let c = clips(); for i in 0..<6 { c.add(text: "n\(i)", app: nil) }; return c.search("", limit: 9).count == 3 }
+  test("clipboard search ignores case, cyrillic too") { let c = clips(); c.add(text: "Привет Мир", app: nil); return c.search("привет", limit: 9).count == 1 }
+  test("password-manager copies are never recorded") {
+    !ClipboardStore.shouldRecord(types: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]) && !ClipboardStore.shouldRecord(types: ["org.nspasteboard.TransientType"]) && ClipboardStore.shouldRecord(types: ["public.utf8-plain-text"]) }
+  test("clipboard file is private to the user") {
+    let f = tempDir() + "/k.db"; let c = ClipboardStore(file: f, limit: 3)!; c.add(text: "x", app: nil)
+    return (try FileManager.default.attributesOfItem(atPath: f)[.posixPermissions] as? Int) == 0o600 }
+  test("reads text in the old Windows cyrillic encoding") {
+    let f = tempDir() + "/w.txt"; try "Привет, это старый файл".data(using: .windowsCP1251)!.write(to: URL(fileURLWithPath: f)); return TextExtractor.text(path: f)?.contains("старый файл") == true }
+  test("reads docx") {
+    let f = tempDir() + "/w.docx"; let a = NSAttributedString(string: "Contract with Orbit")
+    try a.data(from: NSRange(location: 0, length: a.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML]).write(to: URL(fileURLWithPath: f))
+    return TextExtractor.text(path: f)?.contains("Contract with Orbit") == true }
+  test("binary data is not treated as text") { let f = tempDir() + "/b.txt"; try Data([0, 1, 2, 0, 255, 0, 3, 0]).write(to: URL(fileURLWithPath: f)); return TextExtractor.text(path: f) == nil }
+  test("reads the words in a picture") {
+    let img = NSImage(size: NSSize(width: 900, height: 200)); img.lockFocus(); NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 900, height: 200).fill()
+    ("Boarding pass Samarkand" as NSString).draw(at: NSPoint(x: 30, y: 70), withAttributes: [.font: NSFont.systemFont(ofSize: 60), .foregroundColor: NSColor.black]); img.unlockFocus()
+    let f = tempDir() + "/i.png"; try NSBitmapImageRep(data: img.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: f))
+    return ImageReader.describe(path: f)?.contains("Samarkand") == true }
+}
+func appTests() {
+  test("buried system files give way once real files match") {
+    let real = ["/u/a.py", "/u/b.py", "/u/c.py", "/u/d.py"], junk = ["/u/.vscode/a.py", "/u/x/node_modules/a.py", "/u/Library/a.py"]
+    return SearchEngine.declutter(real + junk) { $0 } == real && SearchEngine.declutter(["/u/a.py"] + junk) { $0 }.count == 4 }
+  func s(_ n: String, _ q: String) -> Int { AppCatalog.score(name: n, query: foldText(q)) }
+  test("app initials match") { s("Visual Studio Code", "vsc") > 0 }
+  test("app prefix beats middle") { s("Chrome", "chr") > s("Google Chrome", "chr") && s("Google Chrome", "chr") > s("Synchro", "chr") }
+  test("unrelated app does not match") { s("Telegram", "xcode") == 0 }
+  test("one typo in an app name") { s("Telegram", "telegarm") > 0 && s("Telegram", "telegrm") > 0 }
+  test("calculator precedence") { Calculator.evaluate("2+3*4") == 14 && Calculator.evaluate("(2+3)*4") == 20 && Calculator.evaluate("-2^2") == -4 }
+  test("calculator percent, decimals and symbols") { Calculator.evaluate("200*15%") == 30 && Calculator.evaluate("1,5×2") == 3 && Calculator.evaluate("sqrt(81)") == 9 }
+  test("plain text and lone numbers are not maths") { Calculator.evaluate("2026") == nil && Calculator.evaluate("hello") == nil && Calculator.evaluate("3/") == nil && Calculator.evaluate("1/0") == nil && Calculator.evaluate("2026-12-27") == nil }
+  test("usage ranking grows with use and survives restart") {
+    let f = tempDir() + "/u.json"; let u = UsageStore(file: f); u.record("/a"); u.record("/a"); u.record("/b"); u.flush(); let v = UsageStore(file: f); return v.boost("/a") > v.boost("/b") && v.boost("/b") > 0 && v.boost("/c") == 0 }
+}

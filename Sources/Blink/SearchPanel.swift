@@ -1,0 +1,243 @@
+import AppKit
+import BlinkCore
+import Photos
+import QuickLookUI
+
+final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+  private let engine: SearchEngine
+  private let field = NSTextField(), table = ResultTable(), scroll = NSScrollView(), preview = PreviewPane(), chips = NSStackView(), hint = NSTextField(labelWithString: ""), empty = NSTextField(labelWithString: "")
+  private var items: [Item] = [], scope = Scope.all, generation = 0, moved = false
+  private let fast = DispatchQueue(label: "blink.fast", qos: .userInteractive), slow = DispatchQueue(label: "blink.slow", qos: .userInitiated)
+  private let genLock = NSLock(); private var latest = 0
+
+  init(engine: SearchEngine) {
+    self.engine = engine
+    super.init(contentRect: NSRect(x: 0, y: 0, width: 900, height: 540), styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: false)
+    title = "Blink"; level = .modalPanel; isFloatingPanel = true; level = .modalPanel; hidesOnDeactivate = false; backgroundColor = .clear; isOpaque = false; hasShadow = true; isReleasedWhenClosed = false
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]; animationBehavior = .none; delegate = self; build()
+    engine.index.onChange = { [weak self] in self?.updateHint() }
+  }
+  override var canBecomeKey: Bool { true }
+  func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
+  func present(query: String = "", scope s0: Scope = .all) {
+    field.stringValue = query; scope = s0; updateChips(); refresh()
+    let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
+    setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
+    makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
+  }
+  func dismiss() { orderOut(nil); preview.show(nil, engine) }
+  func windowDidResignKey(_ n: Notification) { if isVisible { dismiss() } }
+
+  private func build() {
+    let bg = NSVisualEffectView(); bg.material = .popover; bg.state = .active; bg.blendingMode = .behindWindow; bg.wantsLayer = true; bg.layer?.cornerRadius = 18; bg.layer?.cornerCurve = .continuous; bg.layer?.masksToBounds = true
+    bg.layer?.borderWidth = 0.5; bg.layer?.borderColor = NSColor.separatorColor.cgColor; contentView = bg
+    let tint = Tint(frame: bg.bounds); tint.autoresizingMask = [.width, .height]; bg.addSubview(tint)
+    let glass = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: 20, weight: .medium))!); glass.contentTintColor = .secondaryLabelColor
+    field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none; field.font = .systemFont(ofSize: 24, weight: .regular); field.placeholderString = "Search everything on this Mac"; field.delegate = self; field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true
+    field.setAccessibilityLabel("Search")
+    chips.spacing = 4
+    for s in Scope.allCases { let b = NSButton(title: s.title, target: self, action: #selector(pick(_:))); b.tag = s.rawValue; b.isBordered = false; b.font = .systemFont(ofSize: 12, weight: .medium); b.wantsLayer = true; b.layer?.cornerRadius = 11; b.refusesFirstResponder = true
+      b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width + 20).isActive = true; b.heightAnchor.constraint(equalToConstant: 22).isActive = true; chips.addArrangedSubview(b) }
+    let col = NSTableColumn(identifier: .init("c")); table.addTableColumn(col); table.headerView = nil; table.backgroundColor = .clear; table.style = .inset; table.intercellSpacing = .zero; table.dataSource = self; table.delegate = self; table.refusesFirstResponder = true; table.floatsGroupRows = false
+    table.target = self; table.doubleAction = #selector(clicked); table.setDraggingSourceOperationMask(.copy, forLocal: false)
+    scroll.documentView = table; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay
+    hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor; hint.lineBreakMode = .byTruncatingTail; empty.font = .systemFont(ofSize: 14); empty.textColor = .secondaryLabelColor; empty.isHidden = true
+    let l1 = NSBox(), l2 = NSBox(), l3 = NSBox(); [l1, l2, l3].forEach { $0.boxType = .separator }
+    for v in [glass, field, chips, l1, scroll, l2, preview, l3, hint, empty] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; bg.addSubview(v) }
+    NSLayoutConstraint.activate([
+      glass.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 20), glass.centerYAnchor.constraint(equalTo: field.centerYAnchor), glass.widthAnchor.constraint(equalToConstant: 24),
+      field.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: 10), field.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -20), field.topAnchor.constraint(equalTo: bg.topAnchor, constant: 16), field.heightAnchor.constraint(equalToConstant: 32),
+      chips.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 16), chips.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 10),
+      l1.topAnchor.constraint(equalTo: chips.bottomAnchor, constant: 10), l1.leadingAnchor.constraint(equalTo: bg.leadingAnchor), l1.trailingAnchor.constraint(equalTo: bg.trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: l1.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: bg.leadingAnchor), scroll.widthAnchor.constraint(equalToConstant: 540), scroll.bottomAnchor.constraint(equalTo: l3.topAnchor),
+      l2.leadingAnchor.constraint(equalTo: scroll.trailingAnchor), l2.topAnchor.constraint(equalTo: l1.bottomAnchor), l2.bottomAnchor.constraint(equalTo: l3.topAnchor), l2.widthAnchor.constraint(equalToConstant: 1),
+      preview.leadingAnchor.constraint(equalTo: l2.trailingAnchor, constant: 14), preview.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -14), preview.topAnchor.constraint(equalTo: l1.bottomAnchor, constant: 14), preview.bottomAnchor.constraint(equalTo: l3.topAnchor, constant: -12),
+      l3.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -28), l3.leadingAnchor.constraint(equalTo: bg.leadingAnchor), l3.trailingAnchor.constraint(equalTo: bg.trailingAnchor),
+      hint.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 18), hint.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -18), hint.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -7),
+      empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)])
+    updateChips(); updateHint()
+  }
+  private func updateHint() { hint.stringValue = "↩ Open    ⌘↩ Show in Finder    ⌘C Copy    ⇥ Next filter    esc Close          " + engine.index.status }
+  private func updateChips() { for case let b as NSButton in chips.arrangedSubviews { let on = b.tag == scope.rawValue; b.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor; b.contentTintColor = on ? .white : .secondaryLabelColor } }
+  @objc private func pick(_ b: NSButton) { scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
+  private func cycle(_ d: Int) { let n = Scope.allCases.count; scope = Scope(rawValue: (scope.rawValue + d + n) % n)!; updateChips(); refresh() }
+
+  // MARK: searching
+  private var newest: Int { genLock.lock(); defer { genLock.unlock() }; return latest }
+  private func refresh() {
+    generation += 1; let g = generation, q = field.stringValue, s = scope; genLock.lock(); latest = g; genLock.unlock(); moved = false
+    let needsPaste = !ClipboardWatcher.allowed
+    fast.async { [self] in
+      guard g == newest else { return }; var r = engine.instant(q, scope: s)
+      if q.isEmpty, s == .all {
+        var n: [Item] = []; if !IndexService.hasFullDiskAccess { n.append(Item(.notice, "Let Blink see all your files", "Turn on Blink under Full Disk Access", target: Links.fullDisk)) }
+        if needsPaste { n.append(Item(.notice, "Turn on clipboard history", "Set Blink to Allow under Paste from Other Apps", target: Links.pasteboard)) }
+        if !n.isEmpty { r = [Item(.header, "Finish Setting Up")] + n + r }
+      }
+      DispatchQueue.main.async { if g == self.generation { self.apply(r, final: q.isEmpty || !(s == .all || s == .inside || s == .images)) } }
+      slow.async { guard g == self.newest else { return }; let d = self.engine.deep(q, scope: s); DispatchQueue.main.async { if g == self.generation, !q.isEmpty { self.append(d) } } }
+    }
+  }
+  private func apply(_ r: [Item], final: Bool) {
+    items = r; table.reloadData(); empty.isHidden = !(r.isEmpty && final); empty.stringValue = field.stringValue.isEmpty ? (scope == .inside ? "Type words that appear inside a file" : "Nothing here yet") : "No results"
+    if let f = items.firstIndex(where: { $0.kind != .header }) { select(f); table.scrollRowToVisible(0) } else if final { preview.show(nil, engine) }
+  }
+  private func append(_ d: [Item]) {
+    let had = items.contains { $0.kind != .header }
+    let seen = Set(items.filter { $0.kind == .file }.map(\.target)); var add = d.filter { $0.kind != .inside || scope != .images || !seen.contains($0.target) }; if add.count == 1, add[0].kind == .header { add = [] }
+    guard !add.isEmpty else { if items.isEmpty { empty.isHidden = false; empty.stringValue = "No results"; preview.show(nil, engine) }; return }
+    let at = items.count; items += add; empty.isHidden = true; table.insertRows(at: IndexSet(at..<items.count)); if !had, let f = items.firstIndex(where: { $0.kind != .header }) { select(f) }
+  }
+
+  // MARK: keyboard
+  func controlTextDidChange(_ n: Notification) { refresh() }
+  func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+    switch sel {
+    case #selector(moveDown(_:)): step(1); case #selector(moveUp(_:)): step(-1)
+    case #selector(scrollPageDown(_:)), #selector(pageDown(_:)): step(8); case #selector(scrollPageUp(_:)), #selector(pageUp(_:)): step(-8)
+    case #selector(insertNewline(_:)): open(reveal: false); case #selector(insertTab(_:)): cycle(1); case #selector(insertBacktab(_:)): cycle(-1)
+    case #selector(cancelOperation(_:)): dismiss()
+    default: return false }
+    return true
+  }
+  override func performKeyEquivalent(with e: NSEvent) -> Bool {
+    guard e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function, .capsLock]) == .command else { return super.performKeyEquivalent(with: e) }
+    // key codes, so shortcuts also work in the Russian layout
+    switch e.keyCode {
+    case 36, 76: open(reveal: true); return true
+    case 8: if let t = field.currentEditor(), t.selectedRange.length > 0 { t.copy(nil) } else { copyCurrent() }; return true
+    case 13: dismiss(); return true
+    default: return super.performKeyEquivalent(with: e) }
+  }
+  private func step(_ d: Int) {
+    guard !items.isEmpty else { return }; moved = true; var r = max(0, min(items.count - 1, table.selectedRow + d)); let dir = d > 0 ? 1 : -1
+    while items.indices.contains(r), items[r].kind == .header { r += dir }
+    if !items.indices.contains(r) { if d < 0 { table.scrollRowToVisible(0) }; return }
+    select(r); table.scrollRowToVisible(r)
+  }
+  private func select(_ r: Int) { table.selectRowIndexes([r], byExtendingSelection: false) }
+  private var current: Item? { items.indices.contains(table.selectedRow) ? items[table.selectedRow] : nil }
+  @objc private func clicked() { if table.clickedRow >= 0 { open(reveal: false) } }
+  private func toPasteboard(_ s: String) { let p = NSPasteboard.general; p.clearContents(); p.setString(s, forType: .string) }
+
+  private func open(reveal: Bool) {
+    guard let i = current else { return }; let url = URL(fileURLWithPath: i.target)
+    switch i.kind {
+    case .header: return
+    case .app, .file, .inside:
+      guard FileManager.default.fileExists(atPath: i.target) else { NSSound.beep(); return }
+      engine.index.usage.record(i.target); engine.index.files.setBoost(path: i.target, UInt8(engine.index.usage.boost(i.target)))
+      dismiss(); if reveal { NSWorkspace.shared.activateFileViewerSelecting([url]) } else if !NSWorkspace.shared.open(url) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+      return
+    case .photo:
+      let id = i.target.dropFirst("photos://".count).replacingOccurrences(of: "\"", with: "")
+      dismiss(); DispatchQueue.global().async { var e: NSDictionary?; NSAppleScript(source: "tell application \"Photos\"\nactivate\nspotlight media item id \"\(id)\"\nend tell")?.executeAndReturnError(&e); if e != nil { DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Photos.app")) } } }; return
+    case .clip(let id, let image):
+      if image, let d = engine.index.clipboard?.image(id: id) { let p = NSPasteboard.general; p.clearContents(); p.setData(d, forType: .png) } else { toPasteboard(i.target) }
+    case .calc: toPasteboard(i.target)
+    case .setting, .notice: if let u = URL(string: i.target) { NSWorkspace.shared.open(u) }
+    case .web: var c = URLComponents(string: "https://www.google.com/search")!; c.queryItems = [URLQueryItem(name: "q", value: i.target)]; if let u = c.url { NSWorkspace.shared.open(u) }
+    }
+    dismiss()
+  }
+  private func copyCurrent() {
+    guard let i = current else { return }
+    switch i.kind { case .app, .file, .inside: let p = NSPasteboard.general; p.clearContents(); p.writeObjects([URL(fileURLWithPath: i.target) as NSURL]); dismiss(); case .clip, .calc: open(reveal: false); default: toPasteboard(i.title); dismiss() }
+  }
+
+  // MARK: table
+  func numberOfRows(in t: NSTableView) -> Int { items.count }
+  func tableView(_ t: NSTableView, heightOfRow r: Int) -> CGFloat { items[r].kind == .header ? 26 : 44 }
+  func tableView(_ t: NSTableView, rowViewForRow r: Int) -> NSTableRowView? { ResultRow() }
+  func tableView(_ t: NSTableView, shouldSelectRow r: Int) -> Bool { items[r].kind != .header }
+  func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row r: Int) -> NSView? {
+    let i = items[r]
+    if i.kind == .header { let v = t.makeView(withIdentifier: .init("h"), owner: nil) as? HeaderCell ?? HeaderCell(); v.label.stringValue = i.title; return v }
+    let v = t.makeView(withIdentifier: .init("r"), owner: nil) as? RowCell ?? RowCell(); v.fill(i, query: field.stringValue); return v
+  }
+  func tableViewSelectionDidChange(_ n: Notification) { preview.show(current, engine) }
+  func tableView(_ t: NSTableView, pasteboardWriterForRow r: Int) -> NSPasteboardWriting? { switch items[r].kind { case .app, .file, .inside: return URL(fileURLWithPath: items[r].target) as NSURL; default: return nil } }
+}
+
+/// Keeps text readable whatever is behind the window.
+final class Tint: NSView { override var wantsUpdateLayer: Bool { true }; override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.82).cgColor } }
+/// The search field keeps keyboard focus, so the table would otherwise draw its selection greyed out.
+final class ResultRow: NSTableRowView { override var isEmphasized: Bool { get { true } set {} } }
+
+final class ResultTable: NSTableView { override var acceptsFirstResponder: Bool { false } }
+
+final class HeaderCell: NSTableCellView {
+  let label = NSTextField(labelWithString: "")
+  init() { super.init(frame: .zero); identifier = .init("h"); label.font = .systemFont(ofSize: 11, weight: .semibold); label.textColor = .secondaryLabelColor; label.translatesAutoresizingMaskIntoConstraints = false; addSubview(label)
+    NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6), label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)]) }
+  required init?(coder: NSCoder) { nil }
+}
+
+enum Icons {
+  private static let cache = NSCache<NSString, NSImage>(), q = DispatchQueue(label: "blink.icons", qos: .userInitiated, attributes: .concurrent)
+  static func symbol(_ n: String) -> NSImage? { NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 18, weight: .regular)) }
+  static func load(_ path: String, _ done: @escaping (NSImage) -> Void) {
+    if let i = cache.object(forKey: path as NSString) { done(i); return }
+    q.async { let i = NSWorkspace.shared.icon(forFile: path); cache.setObject(i, forKey: path as NSString); DispatchQueue.main.async { done(i) } }
+  }
+}
+final class RowCell: NSTableCellView {
+  private let icon = NSImageView(), name = NSTextField(labelWithString: ""), sub = NSTextField(labelWithString: ""); private var token = ""
+  init() {
+    super.init(frame: .zero); identifier = .init("r"); name.lineBreakMode = .byTruncatingMiddle; sub.lineBreakMode = .byTruncatingMiddle; sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabelColor; icon.imageScaling = .scaleProportionallyUpOrDown
+    for v in [icon, name, sub] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }; for l in [name, sub] { l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
+    textField = name
+    NSLayoutConstraint.activate([icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 30), icon.heightAnchor.constraint(equalToConstant: 30),
+      name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10), name.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6), name.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+      sub.leadingAnchor.constraint(equalTo: name.leadingAnchor), sub.trailingAnchor.constraint(equalTo: name.trailingAnchor), sub.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 1)])
+  }
+  required init?(coder: NSCoder) { nil }
+  func fill(_ i: Item, query: String) {
+    let inside = i.kind == .inside || i.kind == .photo
+    name.attributedStringValue = Self.mark(i.title, inside ? "" : query, 14); sub.stringValue = i.subtitle; if inside { sub.attributedStringValue = Self.mark(i.subtitle, query, 11, .secondaryLabelColor) }
+    token = i.target; icon.contentTintColor = .controlAccentColor
+    switch i.kind {
+    case .app, .file, .inside: icon.image = nil; let t = token; Icons.load(t) { [weak self] img in if self?.token == t { self?.icon.image = img } }
+    case .clip(_, let im): icon.image = Icons.symbol(im ? "photo" : "doc.on.clipboard"); case .setting: icon.image = Icons.symbol("gearshape.fill"); case .calc: icon.image = Icons.symbol("equal.square.fill")
+    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .header: break }
+  }
+  static func mark(_ s: String, _ q: String, _ size: CGFloat, _ color: NSColor = .labelColor) -> NSAttributedString {
+    let a = NSMutableAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color]); let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle; a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
+    for w in q.split(separator: " ") { let r = (s as NSString).range(of: String(w), options: [.caseInsensitive, .diacriticInsensitive]); if r.location != NSNotFound { a.addAttributes([.font: NSFont.systemFont(ofSize: size, weight: .bold), .foregroundColor: NSColor.labelColor], range: r) } }
+    return a
+  }
+}
+
+final class PreviewPane: NSView {
+  private var ql: QLPreviewView?; private let image = NSImageView(), textBox = NSTextView(), textScroll = NSScrollView(), title = NSTextField(wrappingLabelWithString: ""), info = NSTextField(wrappingLabelWithString: ""); private var work: DispatchWorkItem?, shown = ""
+  private let stage = NSView()
+  init() {
+    super.init(frame: .zero); title.font = .systemFont(ofSize: 13, weight: .semibold); title.maximumNumberOfLines = 2; title.lineBreakMode = .byTruncatingMiddle; info.font = .systemFont(ofSize: 11); info.textColor = .secondaryLabelColor; info.maximumNumberOfLines = 6; info.isSelectable = true
+    image.imageScaling = .scaleProportionallyDown; textBox.isEditable = false; textBox.drawsBackground = false; textBox.font = .monospacedSystemFont(ofSize: 11, weight: .regular); textBox.autoresizingMask = [.width]; textBox.textContainer?.widthTracksTextView = true; textScroll.documentView = textBox; textScroll.drawsBackground = false; textScroll.hasVerticalScroller = true
+    for v in [stage, title, info] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }; for l in [title, info] { l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
+    NSLayoutConstraint.activate([stage.topAnchor.constraint(equalTo: topAnchor), stage.leadingAnchor.constraint(equalTo: leadingAnchor), stage.trailingAnchor.constraint(equalTo: trailingAnchor), stage.bottomAnchor.constraint(equalTo: title.topAnchor, constant: -10),
+      title.leadingAnchor.constraint(equalTo: leadingAnchor), title.trailingAnchor.constraint(equalTo: trailingAnchor), title.bottomAnchor.constraint(equalTo: info.topAnchor, constant: -4), info.leadingAnchor.constraint(equalTo: leadingAnchor), info.trailingAnchor.constraint(equalTo: trailingAnchor), info.bottomAnchor.constraint(equalTo: bottomAnchor)])
+  }
+  required init?(coder: NSCoder) { nil }
+  private func put(_ v: NSView?) { stage.subviews.forEach { if $0 !== v { $0.removeFromSuperview() } }; if let v, v.superview == nil { v.frame = stage.bounds; v.autoresizingMask = [.width, .height]; stage.addSubview(v) } }
+  func show(_ i: Item?, _ engine: SearchEngine) {
+    work?.cancel(); guard let i, i.kind != .header else { shown = ""; title.stringValue = ""; info.stringValue = ""; ql?.previewItem = nil; put(nil); return }
+    let key = "\(i.kind)" + i.target; if key == shown { return }; shown = key; title.stringValue = i.title
+    var facts: [String] = []; if let s = i.size { facts.append(Int64(s).formatted(.byteCount(style: .file))) }; if let d = i.date, d.timeIntervalSince1970 > 0 { facts.append(d.formatted(date: .abbreviated, time: .shortened)) }
+    switch i.kind { case .app, .file, .inside: info.stringValue = (facts.isEmpty ? "" : facts.joined(separator: "  ·  ") + "\n") + SearchEngine.pretty(i.target); default: info.stringValue = i.subtitle }
+    // Quick Look is the slow part, so it waits until the selection settles.
+    let w = DispatchWorkItem { [weak self] in self?.load(i, engine) }; work = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
+  }
+  private func load(_ i: Item, _ engine: SearchEngine) {
+    let key = shown; guard window?.isVisible == true else { return }
+    switch i.kind {
+    case .app: image.image = NSWorkspace.shared.icon(forFile: i.target); image.image?.size = NSSize(width: 160, height: 160); put(image)
+    case .file, .inside: if ql == nil { ql = QLPreviewView(frame: stage.bounds, style: .compact); ql?.autostarts = false; ql?.shouldCloseWithWindow = false }; put(ql); ql?.previewItem = URL(fileURLWithPath: i.target) as NSURL
+    case .clip(let id, true): image.image = engine.index.clipboard?.image(id: id).flatMap(NSImage.init(data:)); put(image)
+    case .clip: textBox.string = String(i.target.prefix(20_000)); textBox.textColor = .labelColor; put(textScroll)
+    case .photo:
+      put(image); image.image = nil; guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [String(i.target.dropFirst(9))], options: nil).firstObject else { return }
+      let o = PHImageRequestOptions(); o.isNetworkAccessAllowed = true; PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: 800, height: 800), contentMode: .aspectFit, options: o) { [weak self] im, _ in DispatchQueue.main.async { if self?.shown == key { self?.image.image = im } } }
+    default: put(nil) }
+  }
+}

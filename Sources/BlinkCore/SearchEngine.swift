@@ -1,0 +1,108 @@
+import Foundation
+
+public enum Scope: Int, CaseIterable, Sendable {
+  case all, apps, files, folders, documents, images, inside, clipboard
+  public var title: String { ["All", "Apps", "Files", "Folders", "Documents", "Images", "Inside Files", "Clipboard"][rawValue] }
+}
+public struct Item: Sendable {
+  public enum Kind: Sendable, Equatable { case header, app, file, inside, photo, clip(Int, image: Bool), setting, calc, web, notice }
+  public var kind: Kind, title: String, subtitle = "", target = "", date: Date?, size: UInt64?
+  public init(_ k: Kind, _ t: String, _ s: String = "", target: String = "", date: Date? = nil, size: UInt64? = nil) { kind = k; title = t; subtitle = s; self.target = target; self.date = date; self.size = size }
+}
+
+public final class SearchEngine: @unchecked Sendable {
+  public let index: IndexService
+  public init(index: IndexService) { self.index = index }
+  static let home = NSHomeDirectory()
+  public static func pretty(_ p: String) -> String { p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p }
+
+  /// Hidden and generated files stay out of the mixed view when enough real files match; the Files filter still lists them.
+  public static func declutter<T>(_ a: [T], path: (T) -> String) -> [T] {
+    let clean = a.filter { let p = path($0); return !p.contains("/.") && !p.contains("/node_modules/") && !(p.contains("/Library/") && !p.contains("/Mobile Documents/")) && !p.contains("/site-packages/") && !p.hasPrefix("/opt/") }
+    return clean.count >= 4 ? clean : a
+  }
+  func file(_ h: FileHit) -> Item { Item(.file, h.name, Self.pretty((h.path as NSString).deletingLastPathComponent), target: h.path, date: h.modified, size: h.isDirectory ? nil : h.size) }
+  func app(_ a: AppEntry) -> Item { Item(.app, a.name, "Application", target: a.path) }
+  func clip(_ c: Clip) -> Item {
+    let one = c.text.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? c.text
+    return Item(.clip(c.id, image: c.isImage), String(one.prefix(200)), [c.app, c.date.formatted(.relative(presentation: .named))].compactMap { $0 }.joined(separator: " · "), target: c.text, date: c.date)
+  }
+  /// Everything answered from memory; fast enough to run on every keystroke.
+  public func instant(_ raw: String, scope: Scope) -> [Item] {
+    let q = raw.trimmingCharacters(in: .whitespacesAndNewlines), f = index.files
+    if q.isEmpty { return idle(scope) }
+    switch scope {
+    case .apps: return index.apps.search(q).map { app($0.0) }
+    case .files: return f.search(q, kinds: KindMask(rawValue: ~KindMask.folder.rawValue), limit: 200).map(file)
+    case .folders: return f.search(q, kinds: .folder, limit: 200).map(file)
+    case .documents: return f.search(q, kinds: .document, limit: 200).map(file)
+    case .images: return f.search(q, kinds: .image, limit: 200).map(file)
+    case .clipboard: return clips(q, 200)
+    case .inside: return []
+    case .all: break
+    }
+    var out: [Item] = []
+    if let v = Calculator.evaluate(q) { let s = v.formatted(.number.precision(.significantDigits(1...12)).grouping(.never)); out += [Item(.header, "Calculator"), Item(.calc, s, "\(q) =   press Return to copy", target: s)] }
+    var apps = index.apps.search(q).map { ($0.0, $0.1 + 5 * index.usage.boost($0.0.path)) }.sorted { $0.1 > $1.1 }
+    var files = f.search(q, limit: 60).filter { !($0.kind == .app && AppCatalog.folders.contains(($0.path as NSString).deletingLastPathComponent)) }
+    files = Self.declutter(files) { $0.path }
+    if let a = apps.first, a.1 + 250 >= files.first?.score ?? 0 { out += [Item(.header, "Top Hit"), app(a.0)]; apps.removeFirst() }
+    else if let h = files.first, h.score > 0 { out += [Item(.header, "Top Hit"), file(h)]; files.removeFirst() }
+    if !apps.isEmpty { out.append(Item(.header, "Applications")); out += apps.prefix(5).map { app($0.0) } }
+    let s = SystemSettings.search(q); if !s.isEmpty { out.append(Item(.header, "System Settings")); out += s.prefix(3) }
+    if !files.isEmpty { out.append(Item(.header, "Files & Folders")); out += files.prefix(12).map(file) }
+    return out
+  }
+  /// Slower lookups on disk; appended under the instant results.
+  public func deep(_ raw: String, scope: Scope) -> [Item] {
+    let q = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !q.isEmpty, scope == .all || scope == .inside || scope == .images else { return [] }
+    var out: [Item] = []
+    let hits = q.count < 2 ? [] : (index.content?.search(q, limit: scope == .all ? 8 : 100) ?? []).filter { h in
+      scope != .images || h.path.hasPrefix("photos://") || ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains((h.path as NSString).pathExtension.lowercased()) }
+    if !hits.isEmpty { out.append(Item(.header, scope == .images ? "In the Picture" : "Inside Documents & Pictures")); out += hits.map { Item($0.path.hasPrefix("photos://") ? .photo : .inside, $0.title, $0.snippet, target: $0.path) } }
+    if scope == .all {
+      let c = clips(q, 5); if !c.isEmpty { out.append(Item(.header, "Clipboard")); out += c }
+      out += [Item(.header, "Web"), Item(.web, "Search the web for “\(q)”", "Google", target: q)]
+    }
+    return out
+  }
+  func clips(_ q: String, _ n: Int) -> [Item] { index.clipboard?.search(q, limit: n).map(clip) ?? [] }
+  func idle(_ s: Scope) -> [Item] {
+    let f = index.files
+    func recent(_ k: KindMask, _ n: Int) -> [Item] { f.search("", kinds: k, limit: n * 40).filter { $0.path.hasPrefix(Self.home) && !$0.path.contains("/.") && !$0.path.contains("/Library/") && !$0.path.contains("/node_modules/") }.prefix(n).map(file) }
+    switch s {
+    case .apps: return index.apps.all.sorted { (index.usage.boost($0.path), $1.name) > (index.usage.boost($1.path), $0.name) }.map(app)
+    case .clipboard: return clips("", 200)
+    case .folders: return recent(.folder, 50)
+    case .documents: return recent(.document, 50)
+    case .images: return recent(.image, 50)
+    case .files: return recent(KindMask(rawValue: ~(KindMask.folder.rawValue | KindMask.app.rawValue)), 50)
+    case .inside: return []
+    case .all:
+      var out: [Item] = []; let top = index.usage.top(8).filter { FileManager.default.fileExists(atPath: $0) }.prefix(5)
+      if !top.isEmpty { out.append(Item(.header, "Used Often")); out += top.map { p in index.apps.all.first { $0.path == p }.map(app) ?? Item(.file, (p as NSString).lastPathComponent, Self.pretty((p as NSString).deletingLastPathComponent), target: p) } }
+      let c = clips("", 3); if !c.isEmpty { out.append(Item(.header, "Clipboard")); out += c }
+      let r = recent([.document, .image, .video], 8); if !r.isEmpty { out.append(Item(.header, "Recent Files")); out += r }
+      return out
+    }
+  }
+}
+
+enum SystemSettings {
+  static let panes: [(String, String, String)] = [
+    ("Wi-Fi", "com.apple.wifi-settings-extension", "wifi internet network"), ("Bluetooth", "com.apple.BluetoothSettings", "headphones airpods"), ("Network", "com.apple.Network-Settings.extension", "dns ethernet firewall"),
+    ("VPN", "com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension", ""), ("Battery", "com.apple.Battery-Settings.extension", "power energy"), ("General", "com.apple.systempreferences.GeneralSettings", ""),
+    ("Software Update", "com.apple.Software-Update-Settings.extension", "upgrade macos"), ("Storage", "com.apple.settings.Storage", "disk space"), ("Login Items", "com.apple.LoginItems-Settings.extension", "startup"),
+    ("Accessibility", "com.apple.Accessibility-Settings.extension", "zoom voiceover"), ("Appearance", "com.apple.Appearance-Settings.extension", "dark light mode"), ("Desktop & Dock", "com.apple.Desktop-Settings.extension", "stage manager hot corners"),
+    ("Displays", "com.apple.Displays-Settings.extension", "screen brightness resolution night shift"), ("Siri", "com.apple.Siri-Settings.extension", "apple intelligence"), ("Spotlight", "com.apple.Spotlight-Settings.extension", "search"),
+    ("Wallpaper", "com.apple.Wallpaper-Settings.extension", "background"), ("Notifications", "com.apple.Notifications-Settings.extension", "alerts"), ("Sound", "com.apple.Sound-Settings.extension", "volume microphone speaker"),
+    ("Focus", "com.apple.Focus-Settings.extension", "do not disturb"), ("Screen Time", "com.apple.Screen-Time-Settings.extension", ""), ("Lock Screen", "com.apple.Lock-Screen-Settings.extension", "screensaver"),
+    ("Privacy & Security", "com.apple.settings.PrivacySecurity.extension", "permissions filevault camera"), ("Touch ID & Password", "com.apple.Touch-ID-Settings.extension", "fingerprint"), ("Users & Groups", "com.apple.Users-Groups-Settings.extension", "account"),
+    ("Internet Accounts", "com.apple.Internet-Accounts-Settings.extension", "mail google"), ("Keyboard", "com.apple.Keyboard-Settings.extension", "shortcuts input language dictation"), ("Trackpad", "com.apple.Trackpad-Settings.extension", "gestures scroll"),
+    ("Mouse", "com.apple.Mouse-Settings.extension", ""), ("Printers & Scanners", "com.apple.Print-Scan-Settings.extension", ""), ("Date & Time", "com.apple.Date-Time-Settings.extension", "clock timezone"), ("Language & Region", "com.apple.Localization-Settings.extension", "locale"), ("Sharing", "com.apple.Sharing-Settings.extension", "airdrop remote")]
+  static func search(_ q: String) -> [Item] {
+    let f = foldText(q); guard f.count > 1 else { return [] }
+    return panes.compactMap { p in let s = max(AppCatalog.score(name: p.0, query: f), p.2.split(separator: " ").contains { $0.hasPrefix(f) } ? 450 : 0); return s >= 450 ? (p, s) : nil }
+      .sorted { $0.1 > $1.1 }.map { Item(.setting, $0.0.0, "System Settings", target: "x-apple.systempreferences:" + $0.0.1) }
+  }
+}
