@@ -1,6 +1,29 @@
 import Foundation
 
-public struct AppEntry: Sendable, Hashable { public let name, path: String, aliases: [String] }
+public struct AppEntry: Sendable {
+  public let name, path: String, keys: [NameKey]
+  init(name: String, path: String, aliases: [String]) { self.name = name; self.path = path; keys = ([name] + aliases).map(NameKey.init) }
+}
+
+/// A name prepared once, so matching it on every keystroke costs almost nothing.
+public struct NameKey: Sendable {
+  let full: String, words: [String], initials: String, squashed: String, count: Int
+  public init(_ name: String) {
+    full = foldText(name); words = full.split { !$0.isLetter && !$0.isNumber }.map(String.init); initials = String(words.compactMap(\.first)); squashed = full.filter { $0.isLetter || $0.isNumber }; count = full.count
+  }
+  public func score(_ q: String) -> Int {
+    if q.isEmpty { return 0 }; let n = q.utf8.count
+    if full == q { return 1000 }; if full.hasPrefix(q) { return 900 - min(count - q.count, 50) }
+    if words.contains(where: { $0.hasPrefix(q) }) { return 800 - min(count, 50) }
+    if n > 1, initials.hasPrefix(q) { return 780 }
+    if q.utf8.contains(32) { let parts = q.split(separator: " "); if parts.count > 1, parts.allSatisfy({ p in words.contains { $0.hasPrefix(p) } }) { return 760 } }
+    if n > 2, squashed.hasPrefix(q) { return 900 }
+    if n > 1, full.contains(q) { return 500 }
+    let c = q.count
+    if c >= 4, ([full] + words).contains(where: { w in w.first == q.first && (AppCatalog.editDistance(w, q) <= 1 || (c >= 5 && w.count > c && AppCatalog.editDistance(String(w.prefix(c)), q) <= 1)) }) { return 400 }
+    return 0
+  }
+}
 
 public final class AppCatalog: @unchecked Sendable {
   private var apps: [AppEntry] = []; private let lock = NSLock()
@@ -23,25 +46,14 @@ public final class AppCatalog: @unchecked Sendable {
   public var all: [AppEntry] { lock.lock(); defer { lock.unlock() }; return apps }
   public func search(_ q: String) -> [(AppEntry, Int)] {
     let f = foldText(q).trimmingCharacters(in: .whitespaces); guard !f.isEmpty else { return [] }; let alt = swapLayout(f).map(foldText)
-    return all.compactMap { a in
-      let names = [a.name] + a.aliases; var s = names.map { Self.score(name: $0, query: f) }.max() ?? 0
-      if s == 0, let alt { s = names.map { Self.score(name: $0, query: alt) }.max() ?? 0 }
+    return all.compactMap { a -> (AppEntry, Int)? in
+      var s = a.keys.map { $0.score(f) }.max() ?? 0
+      if s == 0, let alt { s = a.keys.map { $0.score(alt) }.max() ?? 0 }
       return s > 0 ? (a, s) : nil
     }.sorted { $0.1 > $1.1 }
   }
   /// 0 means no match. `query` must already be folded.
-  public static func score(name: String, query q: String) -> Int {
-    let n = foldText(name); if q.isEmpty { return 0 }
-    if n == q { return 1000 }; if n.hasPrefix(q) { return 900 - min(n.count - q.count, 50) }
-    let w = n.split { !$0.isLetter && !$0.isNumber }.map(String.init)
-    if w.contains(where: { $0.hasPrefix(q) }) { return 800 - min(n.count, 50) }
-    if q.count > 1, String(w.compactMap(\.first)).hasPrefix(q) { return 780 }
-    let parts = q.split(separator: " "); if parts.count > 1, parts.allSatisfy({ p in w.contains { $0.hasPrefix(p) } }) { return 760 }
-    if q.count > 2, n.filter({ $0.isLetter || $0.isNumber }).hasPrefix(q) { return 900 }
-    if q.count > 1, n.contains(q) { return 500 }
-    if q.count >= 4, ([n] + w).contains(where: { editDistance($0, q) <= 1 || (q.count >= 5 && $0.count > q.count && editDistance(String($0.prefix(q.count)), q) <= 1) }) { return 400 }
-    return 0
-  }
+  public static func score(name: String, query q: String) -> Int { NameKey(name).score(q) }
   static func editDistance(_ a: String, _ b: String) -> Int {   // counts a swapped pair as one edit
     let a = Array(a), b = Array(b); if abs(a.count - b.count) > 1 { return 9 }; if a.isEmpty || b.isEmpty { return max(a.count, b.count) }
     var d = [[Int]](repeating: [Int](repeating: 0, count: b.count + 1), count: a.count + 1)

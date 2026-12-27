@@ -9,7 +9,7 @@ public final class IndexService: @unchecked Sendable {
     try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); return d
   }()
   public let content = ContentStore(file: support + "/content.db"), clipboard = ClipboardStore(file: support + "/clipboard.db")
-  public let usage = UsageStore(file: support + "/usage.json"), apps = AppCatalog()
+  public let usage = UsageStore(file: support + "/usage.json"), apps = AppCatalog(), history = OpenHistory()
   private let snapshot = support + "/files.idx", home = NSHomeDirectory()
   private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .utility)
   private var _files: FileIndex, stream: FSEventStreamRef?, pending = Set<String>(), scanning = false, dirty = false, reading = false, lastScan = Date.distantPast
@@ -33,7 +33,7 @@ public final class IndexService: @unchecked Sendable {
     let t = Date(); if files.count == 0 { setStatus("Indexing your Mac…") }
     let i = FileIndex(); i.skipsLibrary = !Self.hasFullDiskAccess
     i.scan(roots: [home, "/Applications", "/System/Applications", "/Library", "/Users/Shared", "/opt", "/usr/local"])
-    for p in usage.top(500) { i.setBoost(path: p, UInt8(usage.boost(p))) }
+    history.reload(); i.setBoosts(boosts())
     lock.lock(); _files = i; scanning = false; lastScan = Date(); dirty = true; lock.unlock()
     drain(); _ = files.save(to: snapshot); apps.reload()
     NSLog("Blink: indexed %d items in %.1fs, full access %d", files.count, Date().timeIntervalSince(t), Self.hasFullDiskAccess ? 1 : 0)
@@ -64,10 +64,18 @@ public final class IndexService: @unchecked Sendable {
     DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 120) { [weak self] in
       guard let self else { return }
       self.work.async { let f = self.files; if f.deadCount > max(50_000, f.count / 3) { self.scan() } else { _ = f.save(to: self.snapshot); self.readContents() } }
-      self.usage.flush(); self.tick()
+      self.refreshHistory(); self.usage.flush(); self.tick()
     }
   }
   public func shutdown() { usage.flush(); _ = files.save(to: snapshot) }
+  /// How much the user uses something: macOS history plus Blink's own.
+  public func rank(_ p: String) -> Int { min(120, history.rank(p) + usage.boost(p)) }
+  private func boosts() -> [String: Int] { var b = history.all; for p in usage.top(500) { b[p] = min(120, (b[p] ?? 0) + usage.boost(p)) }; return b }
+  /// Cheap enough to call each time the window opens.
+  public func refreshHistory() { DispatchQueue.global(qos: .utility).async { if self.history.reload(maxAge: 15) { self.files.setBoosts(self.boosts()) } } }
+  public func top(_ n: Int) -> [String] {
+    Array(boosts().sorted { ($0.value, $1.key) > ($1.value, $0.key) }.lazy.map(\.key).filter { !$0.hasPrefix("/System/Library") && FileManager.default.fileExists(atPath: $0) }.prefix(n))
+  }
   public func rescan() { work.async { self.scan() } }
 
   // MARK: contents

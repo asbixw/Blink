@@ -17,8 +17,8 @@ public final class SearchEngine: @unchecked Sendable {
   public static func pretty(_ p: String) -> String { p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p }
 
   /// Hidden and generated files stay out of the mixed view when enough real files match; the Files filter still lists them.
-  public static func declutter<T>(_ a: [T], path: (T) -> String) -> [T] {
-    let clean = a.filter { let p = path($0); return !p.contains("/.") && !p.contains("/node_modules/") && !(p.contains("/Library/") && !p.contains("/Mobile Documents/")) && !p.contains("/site-packages/") && !p.hasPrefix("/opt/") }
+  public static func declutter<T>(_ a: [T], keep: (T) -> Bool = { _ in false }, path: (T) -> String) -> [T] {
+    let clean = a.filter { if keep($0) { return true }; let p = path($0); return !p.contains("/.") && !p.contains("/node_modules/") && !(p.contains("/Library/") && !p.contains("/Mobile Documents/")) && !p.contains("/site-packages/") && !p.hasPrefix("/opt/") }
     return clean.count >= 4 ? clean : a
   }
   func file(_ h: FileHit) -> Item { Item(.file, h.name, Self.pretty((h.path as NSString).deletingLastPathComponent), target: h.path, date: h.modified, size: h.isDirectory ? nil : h.size) }
@@ -44,16 +44,17 @@ public final class SearchEngine: @unchecked Sendable {
     }
     var out: [Item] = []
     if let v = Calculator.evaluate(q) { let s = v.formatted(.number.precision(.significantDigits(1...12)).grouping(.never)); out += [Item(.header, "Calculator"), Item(.calc, s, "\(q) =   press Return to copy", target: s)] }
-    var apps = index.apps.search(q).map { ($0.0, $0.1 + 5 * index.usage.boost($0.0.path)) }.sorted { $0.1 > $1.1 }
-    var files = f.search(q, limit: 60).filter { !($0.kind == .app && AppCatalog.folders.contains(($0.path as NSString).deletingLastPathComponent)) }
-    files = Self.declutter(files) { $0.path }
-    var s = SystemSettings.search(q); let named = s.first.map { AppCatalog.score(name: $0.title, query: foldText(q)) >= 850 } ?? false
-    if named, (apps.first?.1 ?? 0) < 850 { out += [Item(.header, "Top Hit"), s.removeFirst()] }
-    else if let a = apps.first, a.1 + 250 >= files.first?.score ?? 0 { out += [Item(.header, "Top Hit"), app(a.0)]; apps.removeFirst() }
+    var quick = index.apps.search(q).map { (app($0.0), $0.1 + 3 * index.rank($0.0.path)) } + Places.search(q).map { ($0.0, $0.1 + 10 + 3 * index.rank($0.0.target)) }
+    var settings = SystemSettings.search(q); if let s = settings.first, s.1 >= 850 { quick.append((s.0, s.1 - 20)) }
+    quick.sort { $0.1 > $1.1 }
+    let shown = Set(quick.map(\.0.target))
+    var files = Self.declutter(f.search(q, limit: 60).filter { !shown.contains($0.path) && !($0.kind == .app && AppCatalog.folders.contains(($0.path as NSString).deletingLastPathComponent)) }, keep: { index.rank($0.path) > 0 }) { $0.path }
+    if let a = quick.first, a.1 + 250 >= files.first?.score ?? 0 { out += [Item(.header, "Top Hit"), a.0]; quick.removeFirst(); settings.removeAll { $0.0.target == a.0.target } }
     else if let h = files.first, h.score > 0 { out += [Item(.header, "Top Hit"), file(h)]; files.removeFirst() }
-    if !apps.isEmpty { out.append(Item(.header, "Applications")); out += apps.prefix(5).map { app($0.0) } }
-    if !s.isEmpty { out.append(Item(.header, "System Settings")); out += s.prefix(3) }
-    if !files.isEmpty { out.append(Item(.header, "Files & Folders")); out += files.prefix(12).map(file) }
+    let apps = quick.filter { $0.0.kind == .app }.prefix(5), places = quick.filter { $0.0.kind == .file }
+    if !apps.isEmpty { out.append(Item(.header, "Applications")); out += apps.map(\.0) }
+    if !settings.isEmpty { out.append(Item(.header, "System Settings")); out += settings.prefix(3).map(\.0) }
+    if !files.isEmpty || !places.isEmpty { out.append(Item(.header, "Files & Folders")); out += places.map(\.0) + files.prefix(12).map(file) }
     return out
   }
   /// Slower lookups on disk; appended under the instant results.
@@ -82,7 +83,7 @@ public final class SearchEngine: @unchecked Sendable {
     let f = index.files
     func recent(_ k: KindMask, _ n: Int) -> [Item] { f.search("", kinds: k, limit: n * 40).filter { $0.path.hasPrefix(Self.home) && !$0.path.contains("/.") && !$0.path.contains("/Library/") && !$0.path.contains("/node_modules/") }.prefix(n).map(file) }
     switch s {
-    case .apps: return index.apps.all.sorted { (index.usage.boost($0.path), $1.name) > (index.usage.boost($1.path), $0.name) }.map(app)
+    case .apps: return index.apps.all.sorted { (index.rank($0.path), $1.name) > (index.rank($1.path), $0.name) }.map(app)
     case .clipboard: return clips("", 200)
     case .folders: return recent(.folder, 50)
     case .documents: return recent(.document, 50)
@@ -90,8 +91,8 @@ public final class SearchEngine: @unchecked Sendable {
     case .files: return recent(KindMask(rawValue: ~(KindMask.folder.rawValue | KindMask.app.rawValue)), 50)
     case .inside, .web: return []
     case .all:
-      var out: [Item] = []; let top = index.usage.top(8).filter { FileManager.default.fileExists(atPath: $0) }.prefix(5)
-      if !top.isEmpty { out.append(Item(.header, "Used Often")); out += top.map { p in index.apps.all.first { $0.path == p }.map(app) ?? Item(.file, (p as NSString).lastPathComponent, Self.pretty((p as NSString).deletingLastPathComponent), target: p) } }
+      var out: [Item] = []; let top = index.top(8)
+      if !top.isEmpty { out.append(Item(.header, "Recent & Often Used")); out += top.map { p in index.apps.all.first { $0.path == p }.map(app) ?? Item(.file, (p as NSString).lastPathComponent, Self.pretty((p as NSString).deletingLastPathComponent), target: p) } }
       let c = clips("", 3); if !c.isEmpty { out.append(Item(.header, "Clipboard")); out += c }
       let r = recent([.document, .image, .video], 8); if !r.isEmpty { out.append(Item(.header, "Recent Files")); out += r }
       return out
@@ -111,10 +112,10 @@ enum SystemSettings {
     ("Privacy & Security", "com.apple.settings.PrivacySecurity.extension", "permissions filevault camera"), ("Touch ID & Password", "com.apple.Touch-ID-Settings.extension", "fingerprint"), ("Users & Groups", "com.apple.Users-Groups-Settings.extension", "account"),
     ("Internet Accounts", "com.apple.Internet-Accounts-Settings.extension", "mail google"), ("Keyboard", "com.apple.Keyboard-Settings.extension", "shortcuts input language dictation"), ("Trackpad", "com.apple.Trackpad-Settings.extension", "gestures scroll"),
     ("Mouse", "com.apple.Mouse-Settings.extension", ""), ("Printers & Scanners", "com.apple.Print-Scan-Settings.extension", ""), ("Date & Time", "com.apple.Date-Time-Settings.extension", "clock timezone"), ("Language & Region", "com.apple.Localization-Settings.extension", "locale"), ("Sharing", "com.apple.Sharing-Settings.extension", "airdrop remote")]
-  static func search(_ q: String) -> [Item] {
+  private static let keys = panes.map { (Item(.setting, $0.0, "System Settings", target: "x-apple.systempreferences:" + $0.1), NameKey($0.0), $0.2.split(separator: " ").map(String.init)) }
+  static func search(_ q: String) -> [(Item, Int)] {
     let f = foldText(q); guard f.count > 1 else { return [] }
-    return panes.compactMap { p in let s = max(AppCatalog.score(name: p.0, query: f), p.2.split(separator: " ").contains { $0.hasPrefix(f) } ? 450 : 0); return s >= 450 ? (p, s) : nil }
-      .sorted { $0.1 > $1.1 }.map { Item(.setting, $0.0.0, "System Settings", target: "x-apple.systempreferences:" + $0.0.1) }
+    return keys.compactMap { i, k, extra -> (Item, Int)? in let s = max(k.score(f), extra.contains { $0.hasPrefix(f) } ? 450 : 0); return s >= 450 ? (i, s) : nil }.sorted { $0.1 > $1.1 }
   }
 }
 

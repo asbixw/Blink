@@ -38,6 +38,24 @@ func storeTests() {
     return ImageReader.describe(path: f)?.contains("Samarkand") == true }
 }
 func appTests() {
+  func pos(_ i: FileIndex, _ q: String) -> String? { i.search(q, limit: 5).first?.path }
+  test("a document you opened beats a code file with the exact name") {
+    let i = FileIndex(); ["/u/plan.rb", "/u/plan for school.pdf"].forEach { i.add(path: $0) }; i.setBoosts(["/u/plan for school.pdf": 40]); return pos(i, "plan") == "/u/plan for school.pdf" }
+  test("an unopened code file loses to a folder of the same name") { let i = FileIndex(); ["/u/x/trash.rb", "/u/y/trash"].forEach { i.add(path: $0) }; return pos(i, "trash") == "/u/y/trash" }
+  test("setting boosts replaces the old ones") {
+    let i = FileIndex(); ["/u/a/note.txt", "/u/b/note.txt"].forEach { i.add(path: $0) }; i.setBoosts(["/u/a/note.txt": 50]); i.setBoosts(["/u/b/note.txt": 50]); return pos(i, "note") == "/u/b/note.txt" }
+  test("typing letter by letter gives the same results as searching at once") {
+    let words = ["report", "rep", "trash", "Track", "отчёт", "re-port", "xreport", "a", "Repo.git"]
+    func make() -> FileIndex { let f = FileIndex(); for d in 0..<40 { for w in words { f.add(path: "/u/\(d)/\(w)\(d % 7).txt") } }; return f }
+    let i = make()
+    for w in ["report3", "trash", "отчет", "report", "track1", "re"] { for n in 1...w.count { let q = String(w.prefix(n)); if i.search(q, limit: 30).map(\.path) != make().search(q, limit: 30).map(\.path) { print("differs at", q); return false } } }
+    return true }
+  test("a file created while typing still shows up") { let i = FileIndex(); i.add(path: "/u/tel.txt"); _ = i.search("te", limit: 5); i.add(path: "/u/telegram.txt"); return i.search("tele", limit: 5).map(\.path) == ["/u/telegram.txt"] }
+  test("Trash is a place, from its first letters and in Russian") { ["trash", "Trash", "tras", "корзина"].allSatisfy { Places.search($0).first?.0.title == "Trash" } && Places.search("xyz").isEmpty }
+  test("recent and frequent use both raise the rank") {
+    let now = Date(); func r(_ n: Int, _ d: Double) -> Int { OpenHistory.rank(uses: n, last: now.addingTimeInterval(-d * 86400), now: now) }
+    return r(5, 0.1) > r(5, 20) && r(200, 20) > r(2, 20) && r(1, 300) > 0 }
+  test("opened files stay visible even in hidden folders") { SearchEngine.declutter(["/u/a", "/u/b", "/u/c", "/u/d", "/u/.config/e"], keep: { $0.hasSuffix("e") }) { $0 }.count == 5 }
   test("Chrome is the second section") { Scope.allCases[1].title == "Chrome" && Scope.allCases.count == 9 }
   test("web search address is encoded safely") { Web.google("c++ & это").absoluteString == "https://www.google.com/search?q=c%2B%2B%20%26%20%D1%8D%D1%82%D0%BE" }
   test("web addresses open directly, words and files do not") {

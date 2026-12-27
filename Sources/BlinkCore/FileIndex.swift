@@ -47,6 +47,7 @@ public final class FileIndex: @unchecked Sendable {
   public func sync(directory: String) { cs_sync_dir(x, directory) }
   public func contains(_ path: String) -> Bool { cs_lookup(x, path) >= 0 }
   public func setBoost(path: String, _ b: UInt8) { cs_set_boost(x, path, b) }
+  public func setBoosts(_ b: [String: Int]) { cs_clear_boosts(x); for (p, v) in b { cs_set_boost(x, p, UInt8(max(0, min(255, v)))) } }
   public func save(to file: String) -> Bool { cs_save(x, file) }
 
   /// Tries the query as typed, then in the other keyboard layout, then allowing one typo per word.

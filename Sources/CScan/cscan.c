@@ -186,6 +186,7 @@ void cs_add_path(CSIndex *x, const char *path, uint32_t mt, uint64_t sz) {
   cs_unlock(x);
 }
 void cs_set_boost(CSIndex *x, const char *p, uint8_t b) { pthread_rwlock_wrlock(&x->lock); int32_t i = cs_lookup_nolock(x, p); if (i >= 0) x->boost[i] = b; cs_unlock(x); }
+void cs_clear_boosts(CSIndex *x) { pthread_rwlock_wrlock(&x->lock); memset(x->boost, 0, x->n); cs_unlock(x); }
 size_t cs_path(CSIndex *x, int32_t i, char *buf, size_t cap) {
   size_t at = cap; buf[--at] = 0;
   while (i >= 0) { size_t l; const char *n = rawName(x, i, &l); if (l + 1 > at) break; at -= l; memcpy(buf + at, n, l); i = x->parent[i]; if (i >= 0) buf[--at] = '/'; }
@@ -370,8 +371,8 @@ int cs_search(CSIndex *x, const char *const *tok, int nt, uint32_t kinds, const 
       uint32_t age = now > x->mtime[i] ? now - x->mtime[i] : 0;
       s += age < 86400 ? 70 : age < 604800 ? 50 : age < 2592000 ? 30 : age < 31536000 ? 10 : 0;
       if (!nt) s += (int)(x->mtime[i] / 600 - 2000000);           // no words: newest first
-      s -= x->noise[i] == 2 ? 650 : x->noise[i] == 1 ? 450 : 0; s -= 5 * (x->depth[i] < 20 ? x->depth[i] : 20); s += x->kind[i] == CS_APP ? 150 : x->kind[i] == CS_FOLDER ? 25 : x->kind[i] == CS_OTHER ? -20 : 0;
-      s += 5 * x->boost[i];
+      s -= x->noise[i] == 2 ? 650 : x->noise[i] == 1 ? 450 : 0; s -= 5 * (x->depth[i] < 20 ? x->depth[i] : 20); s += x->kind[i] == CS_APP ? 150 : x->kind[i] == CS_FOLDER ? 25 : 0;
+      if (x->boost[i]) s += 5 * x->boost[i]; else s -= x->kind[i] == CS_CODE ? 220 : x->kind[i] == CS_OTHER ? 120 : 0;   // never opened by the user
       heap_put(h, &cntp[c], limit, (CSHit){(int32_t)i, s});
     }
   });

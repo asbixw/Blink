@@ -20,7 +20,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
   func present(query: String = "", scope s0: Scope = .all) {
-    field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh()
+    field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh(); engine.index.refreshHistory()
     let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
     setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
     makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)

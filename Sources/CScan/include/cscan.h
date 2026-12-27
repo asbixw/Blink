@@ -21,6 +21,7 @@ void cs_sync_dir(CSIndex *, const char *path);     // re-list one directory and 
 void cs_add_path(CSIndex *, const char *path, uint32_t mtime, uint64_t size);
 int32_t cs_lookup(CSIndex *, const char *path);    // -1 when absent
 void cs_set_boost(CSIndex *, const char *path, uint8_t boost);
+void cs_clear_boosts(CSIndex *);
 bool cs_save(CSIndex *, const char *file);
 CSIndex *cs_load(const char *file);
 size_t cs_fold(const char *in, size_t len, char *out);  // lower-case, strip accents; out needs len bytes
