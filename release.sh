@@ -1,7 +1,6 @@
 #!/bin/sh
 # Publishes the version in Info.plist: ./release.sh notes.md
-# Installed copies find it through its tag, so the tag always comes from Info.plist. They only accept
-# the signing key in ~/Library/Application Support/Blink-signing: keep a backup of that folder.
+# Installed copies find it through its tag, so the tag always comes from Info.plist.
 set -e; cd "$(dirname "$0")"; [ -f "$1" ] || { echo "usage: ./release.sh notes.md"; exit 2; }
 V=$(sed -n 's/.*CFBundleShortVersionString<\/key><string>\([^<]*\).*/\1/p' Info.plist)
 [ -z "$(git status --porcelain)" ] || { echo "commit your changes first"; exit 1; }

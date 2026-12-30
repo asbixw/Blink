@@ -33,7 +33,7 @@ Needs Apple's Command Line Tools (`xcode-select --install`).
 ./install.sh
 ```
 
-This builds Blink, signs it with a certificate created on your Mac, and puts it in Applications. A copy you built yourself can't install my updates, because they are signed with a different certificate; run `./install.sh` again instead.
+This builds Blink, signs it with a certificate created on your Mac, and puts it in Applications.
 
 ## Keys
 

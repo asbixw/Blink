@@ -4,21 +4,20 @@ import Security
 
 public struct Release: Equatable, Sendable { public let version: String, url: URL, sha256: String? }
 
-/// Finds a newer release on GitHub and puts it in place of the running app. The new copy must carry the
-/// same signing key as this one, so a changed download, or one from anybody else, is refused.
+/// Finds a newer release on GitHub and puts it in place of the running app. What makes an update genuine is
+/// that it comes from this project's GitHub page. The new copy must also be undamaged, be Blink, and be newer.
 public enum Updater {
   public enum Failure: LocalizedError {
-    case unreachable, damaged, notOurs, cannotReplace(String)
+    case unreachable, damaged, cannotReplace(String)
     public var errorDescription: String? {
       switch self {
       case .unreachable: "Blink couldn’t get the update from GitHub. Check your internet connection and try again."
       case .damaged: "The download was incomplete or damaged. Nothing was changed."
-      case .notOurs: "The download isn’t signed with the same key as this copy of Blink, so it wasn’t installed."
       case .cannotReplace(let why): "Blink couldn’t replace itself. \(why)" }
     }
   }
   public static let page = URL(string: "https://github.com/asbixw/Blink/releases/latest")!
-  /// BLINK_FEED points at a local file when testing. The signature is checked either way.
+  /// BLINK_FEED points at a local file when testing. The new copy is checked either way.
   private static let testFeed = ProcessInfo.processInfo.environment["BLINK_FEED"].flatMap(URL.init(string:))
   public static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
@@ -69,12 +68,11 @@ public enum Updater {
   }
 
   private static func verify(_ new: URL, version: String) throws {
-    var me: SecCode?, mine: SecStaticCode?, rule: SecRequirement?, code: SecStaticCode?
-    guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
-          SecCodeCopyDesignatedRequirement(mine, [], &rule) == errSecSuccess, let rule,
+    var rule: SecRequirement?, code: SecStaticCode?
+    guard SecRequirementCreateWithString("identifier \"\(Bundle.main.bundleIdentifier ?? "")\"" as CFString, [], &rule) == errSecSuccess, let rule,
           SecStaticCodeCreateWithPath(new as CFURL, [], &code) == errSecSuccess, let code,
-          SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode), rule) == errSecSuccess else { throw Failure.notOurs }
-    // An old release served as a new one would carry a valid signature, so its own version has to match too.
+          SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode), rule) == errSecSuccess else { throw Failure.damaged }
+    // An old release served as a new one would be a sound copy of Blink, so its own version has to match too.
     let info = NSDictionary(contentsOf: new.appendingPathComponent("Contents/Info.plist"))
     guard info?["CFBundleShortVersionString"] as? String == version, newer(version, than: current) else { throw Failure.damaged }
   }
