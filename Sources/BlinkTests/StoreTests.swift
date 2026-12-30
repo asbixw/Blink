@@ -67,6 +67,13 @@ func appTests() {
     let now = Date(); func r(_ n: Int, _ d: Double) -> Int { OpenHistory.rank(uses: n, last: now.addingTimeInterval(-d * 86400), now: now) }
     return r(5, 0.1) > r(5, 20) && r(200, 20) > r(2, 20) && r(1, 300) > 0 }
   test("opened files stay visible even in hidden folders") { SearchEngine.declutter(["/u/a", "/u/b", "/u/c", "/u/d", "/u/.config/e"], keep: { $0.hasSuffix("e") }) { $0 }.count == 5 }
+  test("a version counts as newer by its numbers, not its letters") {
+    Updater.newer("1.10", than: "1.9") && Updater.newer("1.2", than: "1.1.9") && Updater.newer("2", than: "1.9.9") && !Updater.newer("1.2", than: "1.2.0") && !Updater.newer("1.1", than: "1.2") && !Updater.newer("1.3-beta", than: "1.2") && !Updater.newer("", than: "1.2") }
+  test("a release is read from GitHub's reply, and only GitHub is trusted for the download") {
+    func reply(_ tag: String, _ url: String, _ name: String = "Blink.dmg") -> Data { Data("{\"tag_name\":\"\(tag)\",\"assets\":[{\"name\":\"\(name)\",\"digest\":\"sha256:ab\",\"browser_download_url\":\"\(url)\"}]}".utf8) }
+    let good = Updater.parse(reply("v1.2", "https://github.com/a/b/Blink.dmg"))
+    return good?.version == "1.2" && good?.sha256 == "ab" && Updater.parse(reply("v1.2", "http://github.com/a")) == nil && Updater.parse(reply("v1.2", "https://evil.example/Blink.dmg")) == nil
+      && Updater.parse(reply("v1.2", "https://github.com/a", "Other.zip")) == nil && Updater.parse(Data("{}".utf8)) == nil }
   test("Chrome is the second section") { Scope.allCases[1].title == "Chrome" && Scope.allCases.count == 9 }
   test("web search address is encoded safely") { Web.google("c++ & это").absoluteString == "https://www.google.com/search?q=c%2B%2B%20%26%20%D1%8D%D1%82%D0%BE" }
   test("web addresses open directly, words and files do not") {

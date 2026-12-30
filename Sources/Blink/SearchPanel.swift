@@ -4,18 +4,20 @@ import Photos
 import QuickLookUI
 
 final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-  private let engine: SearchEngine
+  private let engine: SearchEngine, updates: Updates
+  private let updateButton = NSButton(title: "", target: nil, action: nil); private var hintEnd: NSLayoutConstraint!
   private let field = NSTextField(), table = ResultTable(), scroll = NSScrollView(), preview = PreviewPane(), chips = NSStackView(), hint = NSTextField(labelWithString: ""), empty = NSTextField(labelWithString: "")
   private var items: [Item] = [], scope = Scope.all, generation = 0, moved = false, browsing = false
   private let fast = DispatchQueue(label: "blink.fast", qos: .userInteractive), slow = DispatchQueue(label: "blink.slow", qos: .userInitiated)
   private let genLock = NSLock(); private var latest = 0
 
-  init(engine: SearchEngine) {
-    self.engine = engine
+  init(engine: SearchEngine, updates: Updates) {
+    self.engine = engine; self.updates = updates
     super.init(contentRect: NSRect(x: 0, y: 0, width: 900, height: 540), styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: false)
     title = "Blink"; level = .modalPanel; isFloatingPanel = true; level = .modalPanel; hidesOnDeactivate = false; backgroundColor = .clear; isOpaque = false; hasShadow = true; isReleasedWhenClosed = false
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]; animationBehavior = .none; delegate = self; build()
     engine.index.onChange = { [weak self] in self?.updateHint() }
+    updates.onChange = { [weak self] in self?.showUpdate() }; showUpdate()
   }
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
@@ -43,7 +45,9 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     scroll.documentView = table; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay
     hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor; hint.lineBreakMode = .byTruncatingTail; empty.font = .systemFont(ofSize: 14); empty.textColor = .secondaryLabelColor; empty.isHidden = true
     let l1 = NSBox(), l2 = NSBox(), l3 = NSBox(); [l1, l2, l3].forEach { $0.boxType = .separator }
-    for v in [glass, field, chips, l1, scroll, l2, preview, l3, hint, empty] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; bg.addSubview(v) }
+    for v in [glass, field, chips, l1, scroll, l2, preview, l3, hint, updateButton, empty] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; bg.addSubview(v) }
+    updateButton.target = self; updateButton.action = #selector(startUpdate); updateButton.controlSize = .small; updateButton.bezelStyle = .rounded; updateButton.bezelColor = .controlAccentColor; updateButton.font = .systemFont(ofSize: 11, weight: .medium); updateButton.refusesFirstResponder = true
+    hintEnd = hint.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -18)
     NSLayoutConstraint.activate([
       glass.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 20), glass.centerYAnchor.constraint(equalTo: field.centerYAnchor), glass.widthAnchor.constraint(equalToConstant: 24),
       field.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: 10), field.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -20), field.topAnchor.constraint(equalTo: bg.topAnchor, constant: 16), field.heightAnchor.constraint(equalToConstant: 32),
@@ -53,10 +57,16 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
       l2.leadingAnchor.constraint(equalTo: scroll.trailingAnchor), l2.topAnchor.constraint(equalTo: l1.bottomAnchor), l2.bottomAnchor.constraint(equalTo: l3.topAnchor), l2.widthAnchor.constraint(equalToConstant: 1),
       preview.leadingAnchor.constraint(equalTo: l2.trailingAnchor, constant: 14), preview.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -14), preview.topAnchor.constraint(equalTo: l1.bottomAnchor, constant: 14), preview.bottomAnchor.constraint(equalTo: l3.topAnchor, constant: -12),
       l3.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -28), l3.leadingAnchor.constraint(equalTo: bg.leadingAnchor), l3.trailingAnchor.constraint(equalTo: bg.trailingAnchor),
-      hint.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 18), hint.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -18), hint.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -7),
+      hint.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 18), hintEnd, updateButton.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -10), updateButton.centerYAnchor.constraint(equalTo: hint.centerYAnchor), hint.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -7),
       empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)])
     updateChips(); updateHint()
   }
+  private func showUpdate() {
+    let on = updates.available != nil || updates.working; updateButton.isHidden = !on; updateButton.title = updates.title; updateButton.isEnabled = !updates.working
+    hintEnd.constant = on ? -(updateButton.intrinsicContentSize.width + 18) : -18
+    if isVisible, field.stringValue.isEmpty, !moved, picture == nil { refresh() }
+  }
+  @objc private func startUpdate() { updates.press() }
   private func updateHint() { hint.stringValue = "↩ Open    ⌘↩ Show in Finder    ⌘C Copy    ← → Sections    esc Close          " + engine.index.status }
   private func updateChips() { for case let b as NSButton in chips.arrangedSubviews { let on = b.tag == scope.rawValue; b.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor; b.contentTintColor = on ? .white : .secondaryLabelColor } }
   @objc private func pick(_ b: NSButton) { detach(); scope = Scope(rawValue: b.tag)!; updateChips(); refresh(); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil) }
@@ -66,13 +76,14 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
   private var newest: Int { genLock.lock(); defer { genLock.unlock() }; return latest }
   private func refresh() {
     generation += 1; let g = generation, q = field.stringValue, s = scope; genLock.lock(); latest = g; genLock.unlock(); moved = false
-    let needsPaste = !ClipboardWatcher.allowed
+    let needsPaste = !ClipboardWatcher.allowed, new = updates.working ? nil : updates.available
     fast.async { [self] in
       guard g == newest else { return }; var r = engine.instant(q, scope: s)
       if q.isEmpty, s == .all {
         var n: [Item] = []; if !IndexService.hasFullDiskAccess { n.append(Item(.notice, "Let Blink see all your files", "Turn on Blink under Full Disk Access", target: Links.fullDisk)) }
         if needsPaste { n.append(Item(.notice, "Turn on clipboard history", "Set Blink to Allow under Paste from Other Apps", target: Links.pasteboard)) }
         if !n.isEmpty { r = [Item(.header, "Finish Setting Up")] + n + r }
+        if let new { r = [Item(.header, "New Version"), Item(.notice, "Update to Blink \(new.version)", "Press Return to install. Blink closes and opens again", target: Links.update)] + r }
       }
       DispatchQueue.main.async { if g == self.generation { self.apply(r, final: q.isEmpty || !(s == .all || s == .inside || s == .images)) } }
       slow.async { guard g == self.newest else { return }; let d = self.engine.deep(q, scope: s); DispatchQueue.main.async { if g == self.generation, !q.isEmpty { self.append(d) } } }
@@ -215,6 +226,7 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     case .clip(let id, let image):
       if image, let d = engine.index.clipboard?.image(id: id) { let p = NSPasteboard.general; p.clearContents(); p.setData(d, forType: .png) } else { toPasteboard(i.target) }
     case .calc: toPasteboard(i.target)
+    case .notice where i.target == Links.update: dismiss(); updates.press(); return
     case .setting, .notice: if let u = URL(string: i.target) { NSWorkspace.shared.open(u) }
     case .web:
       guard let u = URL(string: i.target) else { return }; dismiss()
@@ -360,7 +372,7 @@ final class RowCell: NSTableCellView {
     switch i.kind {
     case .app, .file, .inside: let t = token; if let ready = Icons.ready(t) { icon.image = ready; break }; icon.image = nil; Icons.load(t) { [weak self] img in if self?.token == t { self?.icon.image = img } }
     case .clip(_, let im): icon.image = Icons.symbol(im ? "photo" : "doc.on.clipboard"); case .setting: icon.image = Icons.symbol("gearshape.fill"); case .calc: icon.image = Icons.symbol("equal.square.fill")
-    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol("hand.raised.fill"); case .header: break }
+    case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol(i.target == Links.update ? "arrow.down.circle.fill" : "hand.raised.fill"); case .header: break }
   }
   static func mark(_ s: String, _ q: String, _ size: CGFloat, _ color: NSColor = .labelColor) -> NSAttributedString {
     let a = NSMutableAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color]); let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle; a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))

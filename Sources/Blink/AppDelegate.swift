@@ -5,8 +5,8 @@ import IOKit.hidsystem
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-  let index = IndexService()
-  private(set) lazy var panel = SearchPanel(engine: SearchEngine(index: index))
+  let index = IndexService(), updates = Updates()
+  private(set) lazy var panel = SearchPanel(engine: SearchEngine(index: index), updates: updates)
   private var item: NSStatusItem!, statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: ""), clips: ClipboardWatcher?
 
   func applicationDidFinishLaunching(_ n: Notification) {
@@ -14,13 +14,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if !same.isEmpty { NSApp.terminate(nil); return }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "Blink")
-    let m = NSMenu(); m.delegate = self; statusLine.isEnabled = false
+    let m = NSMenu(); m.delegate = self; m.autoenablesItems = false; statusLine.isEnabled = false
     m.addItem(withTitle: "Search…", action: #selector(show), keyEquivalent: " ").keyEquivalentModifierMask = .command
     m.addItem(.separator()); m.addItem(statusLine)
     m.addItem(withTitle: "Full Disk Access…", action: #selector(openAccess), keyEquivalent: "")
     m.addItem(withTitle: "Pause Clipboard History", action: #selector(toggleClips), keyEquivalent: "")
     m.addItem(withTitle: "Clear Clipboard History", action: #selector(clearClips), keyEquivalent: "")
     m.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    m.addItem(withTitle: updates.title, action: #selector(update), keyEquivalent: "")
     m.addItem(.separator()); m.addItem(withTitle: "Quit Blink (⌘Space returns to Spotlight)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     m.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
     item.menu = m
@@ -31,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     if !UserDefaults.standard.bool(forKey: "setup") { UserDefaults.standard.set(true, forKey: "setup"); try? SMAppService.mainApp.register() }
     HotKey.takeCommandSpace { [weak self] in self?.panel.toggle() }
-    index.start(); if let c = index.clipboard { clips = ClipboardWatcher(store: c); clips?.start() }
+    updates.start(); index.start(); if let c = index.clipboard { clips = ClipboardWatcher(store: c); clips?.start() }
     signal(SIGTERM, SIG_IGN); let s = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main); s.setEventHandler { NSApp.terminate(nil) }; s.resume(); term = s
     if CommandLine.arguments.contains("--show") { show() }
   }
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func menuNeedsUpdate(_ m: NSMenu) {
     statusLine.title = index.status
     m.items.first { $0.action == #selector(openAccess) }?.isHidden = IndexService.hasFullDiskAccess
+    if let u = m.items.first(where: { $0.action == #selector(update) }) { u.title = updates.title; u.isEnabled = !updates.working }
     m.items.first { $0.action == #selector(toggleClips) }?.state = clips?.paused == true ? .on : .off
     m.items.first { $0.action == #selector(toggleLogin) }?.state = SMAppService.mainApp.status == .enabled ? .on : .off
   }
@@ -52,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     panel.present(query: v("q"), scope: Scope.allCases.first { $0.title.lowercased() == v("in").lowercased() } ?? .all)
   }
   @objc func show() { panel.present() }
+  @objc func update() { updates.press() }
   @objc func openAccess() { NSWorkspace.shared.open(URL(string: Links.fullDisk)!) }
   @objc func toggleClips() { clips?.paused.toggle() }
   @objc func clearClips() { index.clipboard?.clear() }
@@ -60,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 enum Links {
   static let fullDisk = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+  static let update = "blink-update"
   static let pasteboard = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard"
 }
 

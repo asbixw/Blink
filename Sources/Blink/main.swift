@@ -11,6 +11,15 @@ if let i = args.firstIndex(of: "--find"), i + 1 < args.count {
   print(String(format: "\n%d results; names %.1f ms, contents %.1f ms", (fast + slow).filter { $0.kind != .header && $0.kind != .web }.count, ms, ms2)); exit(0)
 }
 
+// blink --update: the same update as the button, without the window. Quit and reopen Blink to use it.
+if args.contains("--update") {
+  Task {
+    do { if let r = try await Updater.check() { try await Updater.install(r); print("updated to \(r.version)") } else { print("\(Updater.current) is the newest") }; exit(0) }
+    catch { print("not updated: \(error.localizedDescription)"); exit(1) }
+  }
+  dispatchMain()
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
