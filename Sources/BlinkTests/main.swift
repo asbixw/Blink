@@ -17,6 +17,8 @@ func tempDir() -> String {
 func write(_ p: String, _ s: String = "x") { FileManager.default.createFile(atPath: p, contents: Data(s.utf8)) }
 
 if CommandLine.arguments.contains("bench") { bench(); exit(0) }
+changeModelTests()
+if CommandLine.arguments.contains("verify") { print("\(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1) }
 fileIndexTests()
 storeTests()
 appTests()

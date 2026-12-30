@@ -27,6 +27,7 @@ struct CSIndex {
   char *raw, *fold; size_t rawLen, rawCap, foldLen, foldCap;
   int32_t *hash; uint32_t hcap; bool skipLib;
   int32_t *dirs; uint32_t nd, dcap;                 // directories in index order
+  pthread_mutex_t sm;                              // held while one directory is listed and applied, so an older listing never lands on a newer one
   pthread_mutex_t cm; char ctok[64]; size_t cl; uint32_t *cand, cn, cbase, ccap;   // names matched by the previous query
 };
 
@@ -112,13 +113,13 @@ static void grow(CSIndex *x, uint32_t want) {
   x->rawOff = xr(x->rawOff, ((size_t)c + 1) * 4); x->foldOff = xr(x->foldOff, ((size_t)c + 1) * 4); x->cap = c;
 }
 CSIndex *cs_new(void) {
-  CSIndex *x = calloc(1, sizeof *x); pthread_rwlock_init(&x->lock, NULL); pthread_mutex_init(&x->cm, NULL); grow(x, 1024); x->rawOff[0] = x->foldOff[0] = 0;
+  CSIndex *x = calloc(1, sizeof *x); pthread_rwlock_init(&x->lock, NULL); pthread_mutex_init(&x->cm, NULL); pthread_mutex_init(&x->sm, NULL); grow(x, 1024); x->rawOff[0] = x->foldOff[0] = 0;
   x->hcap = 4096; x->hash = malloc(x->hcap * 4); memset(x->hash, 0xFF, x->hcap * 4); return x;
 }
 void cs_free(CSIndex *x) {
   if (!x) return;
   free(x->rawOff); free(x->foldOff); free(x->mtime); free(x->parent); free(x->first); free(x->next); free(x->size); free(x->kind);
-  free(x->flags); free(x->noise); free(x->boost); free(x->depth); free(x->raw); free(x->fold); free(x->hash); free(x->dirs); free(x->cand); pthread_mutex_destroy(&x->cm); pthread_rwlock_destroy(&x->lock); free(x);
+  free(x->flags); free(x->noise); free(x->boost); free(x->depth); free(x->raw); free(x->fold); free(x->hash); free(x->dirs); free(x->cand); pthread_mutex_destroy(&x->cm); pthread_mutex_destroy(&x->sm); pthread_rwlock_destroy(&x->lock); free(x);
 }
 void cs_skip_library(CSIndex *x, bool on) { x->skipLib = on; }
 uint32_t cs_dead(CSIndex *x) { return x->dead; }
@@ -269,14 +270,16 @@ static bool inListing(Listing *l, const char *n, bool dir) {
   while (lo < hi) { uint32_t m = (lo + hi) / 2; int c = strcmp(l->names + l->e[m].off, n); if (!c) return l->e[m].dir == dir; if (c < 0) lo = m + 1; else hi = m; }
   return false;
 }
-void cs_sync_dir(CSIndex *x, const char *path) {
+// Caller holds sm. dev, when set, keeps the walk on one disk.
+static void sync_dir(CSIndex *x, const char *path, dev_t dev) {
   cs_rdlock(x); int32_t d = cs_lookup_nolock(x, path); bool skip = d < 0 || !(x->flags[d] & F_DIR) || (x->flags[d] & F_NODESCEND); cs_unlock(x);
   if (skip) return;
   setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
   struct stat st = {0}; Listing l = {0}; bool gone = lstat(path, &st) != 0 && errno == ENOENT;
+  if (dev && !gone && st.st_dev != dev) return;
   if (!gone && !list_dir(path, 0, &l)) { lfree(&l); return; }   // unreadable is not the same as empty
   if (l.n) qsort_r(l.e, l.n, sizeof(Ent), l.names, cmpEnt);
-  Pool p = {.x = x};
+  Pool p = {.x = x}; char **again = NULL; size_t na = 0, ca = 0, pl = strlen(path);
   pthread_rwlock_wrlock(&x->lock);
   d = cs_lookup_nolock(x, path);
   if (d >= 0 && gone) { unlink_child(x, d); kill_tree(x, d); }
@@ -287,13 +290,23 @@ void cs_sync_dir(CSIndex *x, const char *path) {
     }
     for (uint32_t k = 0; k < l.n; k++) {
       Ent *e = &l.e[k]; const char *n = l.names + e->off; int32_t c = child(x, d, n, e->len);
-      if (c >= 0) { x->mtime[c] = e->mt; x->size[c] = e->sz; continue; }
+      if (c >= 0) {
+        // A folder moved into this one's place is reported only for the parent, so its new date is the one sign its contents differ.
+        if (e->dir && x->mtime[c] != e->mt && !(x->flags[c] & F_NODESCEND)) {
+          if (na == ca) { ca = ca ? ca * 2 : 16; again = xr(again, ca * sizeof *again); }
+          char *q = xr(NULL, pl + e->len + 2); memcpy(q, path, pl); q[pl] = '/'; memcpy(q + pl + 1, n, e->len + 1u); again[na++] = q;
+        }
+        x->mtime[c] = e->mt; x->size[c] = e->sz; continue;
+      }
       c = append(x, d, n, e->len, e->dir, e->mt, e->sz); if (e->dir && !(x->flags[c] & F_NODESCEND)) push(&p, c, st.st_dev);
     }
   }
   pthread_rwlock_unlock(&x->lock); lfree(&l);
   if (p.n) run_pool(&p, 2); else free(p.q);
+  for (size_t k = 0; k < na; k++) { sync_dir(x, again[k], st.st_dev); free(again[k]); }
+  free(again);
 }
+void cs_sync_dir(CSIndex *x, const char *path) { pthread_mutex_lock(&x->sm); sync_dir(x, path, 0); pthread_mutex_unlock(&x->sm); }
 
 // ---- search -------------------------------------------------------------
 enum { Q_NONE, Q_FUZZY, Q_SUB, Q_WORD, Q_PREFIX, Q_STEM, Q_EXACT };

@@ -50,4 +50,5 @@ This builds Blink, signs it with a certificate created on your Mac, and puts it 
 - `Sources/BlinkCore`: indexing, ranking, document text, clipboard, in Swift
 - `Sources/Blink`: the window and shortcuts
 - `./t.sh`: runs the tests
+- `./verify.sh`: checks every order in which file changes and rescans can overlap
 - `./package.sh`: builds the download

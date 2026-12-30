@@ -12,9 +12,11 @@ public final class IndexService: @unchecked Sendable {
   public let usage = UsageStore(file: support + "/usage.json"), apps = AppCatalog(), history = OpenHistory()
   private let snapshot = support + "/files.idx", home = NSHomeDirectory()
   private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .utility)
-  private var _files: FileIndex, stream: FSEventStreamRef?, pending = Set<String>(), scanning = false, dirty = false, reading = false, lastScan = Date.distantPast
+  private var _files: FileIndex, stream: FSEventStreamRef?, ledger = ChangeLedger(), dirty = false, reading = false, lastScan = Date.distantPast
   private var _status = "Starting…"
   public var onChange: (() -> Void)?
+
+  private static func roots(_ home: String) -> [String] { [home, "/Applications", "/System/Applications", "/Library", "/Users/Shared", "/opt", "/usr/local"] }
 
   public init() { _files = FileIndex(snapshot: snapshot) ?? FileIndex() }
   public var files: FileIndex { lock.lock(); defer { lock.unlock() }; return _files }
@@ -29,12 +31,12 @@ public final class IndexService: @unchecked Sendable {
   public func start() { watch(); work.async { self.scan() }; tick() }
 
   private func scan() {
-    lock.lock(); scanning = true; lock.unlock()
+    lock.lock(); ledger.beginScan(); lock.unlock()
     let t = Date(); if files.count == 0 { setStatus("Indexing your Mac…") }
     let i = FileIndex(); i.skipsLibrary = !Self.hasFullDiskAccess
-    i.scan(roots: [home, "/Applications", "/System/Applications", "/Library", "/Users/Shared", "/opt", "/usr/local"])
+    i.scan(roots: Self.roots(home))
     history.reload(); i.setBoosts(boosts())
-    lock.lock(); _files = i; scanning = false; lastScan = Date(); dirty = true; lock.unlock()
+    lock.lock(); _files = i; ledger.endScan(); lastScan = Date(); dirty = true; lock.unlock()
     drain(); _ = files.save(to: snapshot); apps.reload()
     NSLog("Blink: indexed %d items in %.1fs, full access %d", files.count, Date().timeIntervalSince(t), Self.hasFullDiskAccess ? 1 : 0)
     setStatus(files.count.formatted() + " items"); readContents()
@@ -42,28 +44,32 @@ public final class IndexService: @unchecked Sendable {
   private func watch() {
     var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
     let cb: FSEventStreamCallback = { _, info, n, paths, flags, _ in
-      let me = Unmanaged<IndexService>.fromOpaque(info!).takeUnretainedValue(), p = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as! [String]; var overflow = false
-      me.lock.lock()
+      let me = Unmanaged<IndexService>.fromOpaque(info!).takeUnretainedValue(), p = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as! [String]; var overflow = false, changed: [String] = []
       for k in 0..<n {
         if flags[k] & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 { overflow = true }
         let d = p[k].count > 1 && p[k].hasSuffix("/") ? String(p[k].dropLast()) : p[k]
-        if !d.hasPrefix(IndexService.support) { me.pending.insert(d) }
+        if !d.hasPrefix(IndexService.support) { changed.append(d) }
       }
-      let busy = me.scanning, stale = Date().timeIntervalSince(me.lastScan) > 600; me.lock.unlock()
-      if busy { return }; if overflow && stale { me.work.async { me.scan() } } else { me.work.async { me.drain() } }
+      me.lock.lock(); me.ledger.report(changed, lost: overflow); let busy = me.ledger.scanning; me.lock.unlock()
+      if !busy { me.work.async { me.catchUp() } }   // a running scan finishes with its own drain
     }
-    stream = FSEventStreamCreate(nil, cb, &ctx, [home, "/Applications", "/Library", "/Users/Shared", "/opt"] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.7, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
+    stream = FSEventStreamCreate(nil, cb, &ctx, Self.roots(home) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.7, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
     if let s = stream { FSEventStreamSetDispatchQueue(s, DispatchQueue(label: "blink.events", qos: .utility)); FSEventStreamStart(s) }
   }
+  /// Reads what changed, or everything when reports were lost. Rescans wait a minute between them; `tick` picks up one that had to wait.
+  private func catchUp() {
+    lock.lock(); let rescan = ledger.lost && Date().timeIntervalSince(lastScan) > 60; lock.unlock()
+    if rescan { scan() } else { drain() }
+  }
   private func drain() {
-    lock.lock(); let p = pending; pending.removeAll(); if !p.isEmpty { dirty = true }; lock.unlock()
+    lock.lock(); let p = ledger.take(); if !p.isEmpty { dirty = true }; lock.unlock()
     let f = files; for d in p { f.sync(directory: d) }
     if p.contains(where: { $0.hasPrefix("/Applications") || $0 == home + "/Applications" }) { apps.reload() }
   }
   private func tick() {
     DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 120) { [weak self] in
       guard let self else { return }
-      self.work.async { let f = self.files; if f.deadCount > max(50_000, f.count / 3) { self.scan() } else { _ = f.save(to: self.snapshot); self.readContents() } }
+      self.work.async { self.catchUp(); let f = self.files; if f.deadCount > max(50_000, f.count / 3) { self.scan() } else { _ = f.save(to: self.snapshot); self.readContents() } }
       self.refreshHistory(); self.usage.flush(); self.tick()
     }
   }
