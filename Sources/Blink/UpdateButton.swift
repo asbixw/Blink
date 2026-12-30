@@ -13,7 +13,8 @@ final class Updates {
   }
   private func look() {
     guard !working, Date().timeIntervalSince(last) > 86_000 else { return }
-    Task { @MainActor in if let r = try? await Updater.check() { self.available = r }; self.last = Date(); self.onChange?() }
+    // A failed check, such as one made offline, is tried again within the hour.
+    Task { @MainActor in guard let r = try? await Updater.check() as Release?? else { return }; if !self.working { self.available = r }; self.last = Date(); self.onChange?() }
   }
   /// Installs the version already found, or looks for one and says so when there is none.
   func press() {

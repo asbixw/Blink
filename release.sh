@@ -8,4 +8,6 @@ V=$(sed -n 's/.*CFBundleShortVersionString<\/key><string>\([^<]*\).*/\1/p' Info.
 gh release view "v$V" --repo asbixw/Blink >/dev/null 2>&1 && { echo "$V is already published; raise the version in Info.plist"; exit 1; }
 ./t.sh | grep -q ' 0 failed' || { echo "tests failed"; exit 1; }
 ./package.sh; git push -q origin main
-gh release create "v$V" dist/Blink.dmg --repo asbixw/Blink --target "$(git rev-parse HEAD)" --title "Blink $V" --notes-file "$1"
+SUM=$(shasum -a 256 dist/Blink.dmg | cut -d' ' -f1)
+printf '{"tag_name":"v%s","assets":[{"name":"Blink.dmg","digest":"sha256:%s","browser_download_url":"https://github.com/asbixw/Blink/releases/download/v%s/Blink.dmg"}]}\n' "$V" "$SUM" "$V" > dist/latest.json
+gh release create "v$V" dist/Blink.dmg dist/latest.json --repo asbixw/Blink --target "$(git rev-parse HEAD)" --title "Blink $V" --notes-file "$1"

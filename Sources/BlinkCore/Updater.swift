@@ -38,8 +38,8 @@ public enum Updater {
 
   /// The newest release, or nil when this copy is already up to date.
   public static func check() async throws -> Release? {
-    var q = URLRequest(url: testFeed ?? URL(string: "https://api.github.com/repos/asbixw/Blink/releases/latest")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-    q.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    // release.sh attaches this file. GitHub's own API allows 60 requests an hour per internet address, which people behind one provider share.
+    let q = URLRequest(url: testFeed ?? URL(string: "https://github.com/asbixw/Blink/releases/latest/download/latest.json")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
     guard let (d, reply) = try? await URLSession.shared.data(for: q), (reply as? HTTPURLResponse)?.statusCode ?? 200 == 200, let r = parse(d, anyURL: testFeed != nil) else { throw Failure.unreachable }
     return newer(r.version, than: current) ? r : nil
   }

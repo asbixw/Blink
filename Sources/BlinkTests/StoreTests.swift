@@ -69,7 +69,7 @@ func appTests() {
   test("opened files stay visible even in hidden folders") { SearchEngine.declutter(["/u/a", "/u/b", "/u/c", "/u/d", "/u/.config/e"], keep: { $0.hasSuffix("e") }) { $0 }.count == 5 }
   test("a version counts as newer by its numbers, not its letters") {
     Updater.newer("1.10", than: "1.9") && Updater.newer("1.2", than: "1.1.9") && Updater.newer("2", than: "1.9.9") && !Updater.newer("1.2", than: "1.2.0") && !Updater.newer("1.1", than: "1.2") && !Updater.newer("1.3-beta", than: "1.2") && !Updater.newer("", than: "1.2") }
-  test("a release is read from GitHub's reply, and only GitHub is trusted for the download") {
+  test("a release is read from its version file, and only GitHub is trusted for the download") {
     func reply(_ tag: String, _ url: String, _ name: String = "Blink.dmg") -> Data { Data("{\"tag_name\":\"\(tag)\",\"assets\":[{\"name\":\"\(name)\",\"digest\":\"sha256:ab\",\"browser_download_url\":\"\(url)\"}]}".utf8) }
     let good = Updater.parse(reply("v1.2", "https://github.com/a/b/Blink.dmg"))
     return good?.version == "1.2" && good?.sha256 == "ab" && Updater.parse(reply("v1.2", "http://github.com/a")) == nil && Updater.parse(reply("v1.2", "https://evil.example/Blink.dmg")) == nil
