@@ -52,4 +52,4 @@ swapped folders whose modification dates match to the second; clipboard, content
 Update the model step and the table together, and plant a mistake for each new rule. Run `./verify.sh`. Move the sync commit
 forward only after confirming that every row still describes the code at the new commit.
 
-Sync commit: `5e4298087022b3e607197c50c0db1e0f3683d177`
+Sync commit: `f236f34c207706d9c8140d52f3759b3853a032c2`
