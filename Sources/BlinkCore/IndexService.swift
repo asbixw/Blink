@@ -13,8 +13,8 @@ public final class IndexService: @unchecked Sendable {
   private let snapshot = support + "/files.idx", home = NSHomeDirectory()
   private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .utility)
   private var _files: FileIndex, stream: FSEventStreamRef?, ledger = ChangeLedger(), dirty = false, photosDirty = true, reading = false, lastScan = Date.distantPast
-  /// `active`: the window is open. `due`: a background catch-up is already planned. `unsaved`: the snapshot is behind.
-  private var active = false, due = false, unsaved = false, lastSave = Date.distantPast
+  /// `active`: the window is open. `due`: when the planned background catch-up runs. `unsaved`: the snapshot is behind.
+  private var active = false, due: Date?, unsaved = false, lastSave = Date.distantPast
   private var _status = "Starting…"
   public var onChange: (() -> Void)?
 
@@ -76,10 +76,13 @@ public final class IndexService: @unchecked Sendable {
       if let fresh { DispatchQueue.main.async(execute: fresh) }
     }
   }
-  /// Plans one catch-up, together with reading new contents, unless one is planned already.
+  /// Plans one catch-up, together with reading new contents: within 2 minutes when the user's own files changed, within 10 for
+  /// the caches and logs macOS keeps rewriting. A sooner plan replaces a later one.
   private func later() {
-    lock.lock(); let go = !due; due = true; lock.unlock(); guard go else { return }
-    work.asyncAfter(deadline: .now() + 120, qos: .background, flags: .enforceQoS) { [self] in lock.lock(); due = false; lock.unlock(); catchUp(); readContents(.background) }
+    lock.lock(); let at = Date() + (dirty || ledger.lost ? 120 : 600), go = due.map { at < $0 - 1 } ?? true; if go { due = at }; lock.unlock(); guard go else { return }
+    work.asyncAfter(deadline: .now() + at.timeIntervalSinceNow, qos: .background, flags: .enforceQoS) { [self] in
+      lock.lock(); let mine = due == at; if mine { due = nil }; lock.unlock(); guard mine else { return }; catchUp(); readContents(.background)
+    }
   }
   private func hourly() {
     DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 3600) { [weak self] in
