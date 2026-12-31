@@ -79,13 +79,13 @@ public final class IndexService: @unchecked Sendable {
   /// Plans one catch-up, together with reading new contents, unless one is planned already.
   private func later() {
     lock.lock(); let go = !due; due = true; lock.unlock(); guard go else { return }
-    work.asyncAfter(deadline: .now() + 120, qos: .background) { [self] in lock.lock(); due = false; lock.unlock(); catchUp(); readContents() }
+    work.asyncAfter(deadline: .now() + 120, qos: .background, flags: .enforceQoS) { [self] in lock.lock(); due = false; lock.unlock(); catchUp(); readContents(.background) }
   }
   private func hourly() {
     DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 3600) { [weak self] in
       guard let self else { return }
       self.lock.lock(); self.photosDirty = true; self.lock.unlock()
-      self.work.async(qos: .background) { self.catchUp(); self.save(); self.readContents() }; self.usage.flush(); self.hourly()
+      self.work.async(qos: .background, flags: .enforceQoS) { self.catchUp(); self.save(); self.readContents(.background) }; self.usage.flush(); self.hourly()
     }
   }
   /// The snapshot only speeds up the next launch and serves the `blink` command, so it is written rarely.
@@ -121,20 +121,24 @@ public final class IndexService: @unchecked Sendable {
   static let junk: Set = ["node_modules", "Library", "site-packages", "__pycache__", "venv", "DerivedData", "Pods", "vendor", "dist", "build", "target"]
   /// Whether files directly in this folder are the kind whose contents are read: the user's own, not hidden or generated.
   public static func mayHoldContents(_ folder: String, home: String) -> Bool {
-    guard folder == home || folder.hasPrefix(home + "/") else { return false }
-    return !folder.dropFirst(home.count).split(separator: "/").contains { $0.hasPrefix(".") || junk.contains(String($0)) } || (folder + "/").hasPrefix(home + "/Library/Mobile Documents/")
+    // Bytes, not characters: this runs for every file on the Mac.
+    let p = folder.utf8, h = home.utf8; guard p.starts(with: h) else { return false }; let rest = p.dropFirst(h.count); guard rest.isEmpty || rest.first == 47 else { return false }
+    let parts = rest.split(separator: 47)
+    if !parts.contains(where: { $0.first == 46 || ($0.count <= 13 && junk.contains(String(Substring($0)))) }) { return true }
+    return parts.count > 1 && parts[0].elementsEqual("Library".utf8) && parts[1].elementsEqual("Mobile Documents".utf8)
   }
   private func wanted(_ h: FileHit) -> Bool {
-    guard !h.isDirectory, h.size > 0, h.path.hasPrefix(home + "/") else { return false }
-    let folder = (h.path as NSString).deletingLastPathComponent; guard Self.mayHoldContents(folder, home: home) else { return false }
-    if folder.hasPrefix(home + "/Library/") { return true }
+    guard !h.isDirectory, h.size > 0, let cut = h.path.utf8.lastIndex(of: 47) else { return false }
+    let folder = String(h.path[..<cut]); guard Self.mayHoldContents(folder, home: home) else { return false }
+    if folder.utf8.dropFirst(home.utf8.count).starts(with: "/Library/".utf8) { return true }
     if h.kind == .image { return h.size > 8_000 && h.size < 60_000_000 && !h.path.hasSuffix(".svg") }
     return h.kind == .code ? h.size < 500_000 : h.size < 80_000_000
   }
-  private func readContents() {
+  /// The first reading runs at normal background speed; later ones stay on the efficiency cores.
+  private func readContents(_ qos: DispatchQoS = .utility) {
     lock.lock(); let files = dirty, photos = photosDirty, go = (files || photos) && !reading; if go { dirty = false; photosDirty = false; reading = true }; lock.unlock()
     guard go, let store = content else { return }
-    reader.async { [self] in readChanged(store, files, photos) }
+    reader.async(qos: qos, flags: .enforceQoS) { [self] in readChanged(store, files, photos) }
   }
   private func readChanged(_ store: ContentStore, _ filesToo: Bool, _ photosToo: Bool) {
     defer { lock.lock(); reading = false; lock.unlock(); setStatus(files.count.formatted() + " items") }

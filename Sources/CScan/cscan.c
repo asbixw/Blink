@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <errno.h>
 #include <sys/attr.h>
 #include <sys/stat.h>
@@ -252,7 +253,9 @@ static void *worker(void *a) {
 }
 static void run_pool(Pool *p, int nt) {
   pthread_mutex_init(&p->m, NULL); pthread_cond_init(&p->c, NULL); pthread_t t[16];
-  for (int k = 0; k < nt; k++) pthread_create(&t[k], NULL, worker, p);
+  pthread_attr_t at; pthread_attr_init(&at); if (qos_class_self() == QOS_CLASS_BACKGROUND) pthread_attr_set_qos_class_np(&at, QOS_CLASS_BACKGROUND, 0);
+  for (int k = 0; k < nt; k++) pthread_create(&t[k], &at, worker, p);
+  pthread_attr_destroy(&at);
   for (int k = 0; k < nt; k++) pthread_join(t[k], NULL);
   free(p->q); pthread_mutex_destroy(&p->m); pthread_cond_destroy(&p->c);
 }
@@ -407,7 +410,7 @@ static int search_one(CSIndex *x, const char *t, size_t l, const Ask *ask, CSHit
     }
     kp[c] = w - lo;
   };
-  if (parts == 1) part(0); else dispatch_apply(P, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), part);
+  if (parts == 1) part(0); else dispatch_apply(P, DISPATCH_APPLY_AUTO, part);   // as urgent as whoever asked
   uint32_t w = 0; for (int c = 0; c < parts; c++) if (kept[c]) { memmove(cand + w, cand + (size_t)c * step, (size_t)kept[c] * 4); w += kept[c]; }
   x->cn = w; x->cbase = n; x->cl = l; memcpy(x->ctok, t, l);
   int k = gather(heaps, cnt, limit, out); free(heaps); free(q); return k;
@@ -417,8 +420,8 @@ int cs_search(CSIndex *x, const char *const *tok, int nt, uint32_t kinds, const 
   uint32_t n = x->n; size_t tlv[8], *tl = tlv, total = 0; for (int t = 0; t < nt; t++) total += tl[t] = strlen(tok[t]);
   Ask askv = {kinds, (uint32_t)time(NULL), ext, ext ? strlen(ext) : 0, total, nt}, *ask = &askv;
   if (nt == 1 && !fuzzy && tl[0] > 0 && tl[0] < sizeof x->ctok) { pthread_mutex_lock(&x->cm); int k = search_one(x, tok[0], tl[0], ask, out, limit); pthread_mutex_unlock(&x->cm); return k; }
-  uint8_t *q = calloc((size_t)n * (nt ? nt : 1), 1), *own = malloc(n); uint32_t step = n / P + 1; dispatch_queue_t dq = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-  dispatch_apply(P, dq, ^(size_t c) {
+  uint8_t *q = calloc((size_t)n * (nt ? nt : 1), 1), *own = malloc(n); uint32_t step = n / P + 1;
+  dispatch_apply(P, DISPATCH_APPLY_AUTO, ^(size_t c) {
     uint32_t lo = (uint32_t)c * step, hi = lo + step < n ? lo + step : n; if (lo >= hi) return;
     for (int t = 0; t < nt; t++) { uint8_t *qt = q + (size_t)n * t; if (tl[t]) match_exact(x, tok[t], tl[t], lo, hi, qt); if (fuzzy && tl[t] >= 5) match_fuzzy(x, tok[t], tl[t], lo, hi, qt); }
     memset(own + lo, 0, hi - lo); for (int t = 0; t < nt; t++) { const uint8_t *qt = q + (size_t)n * t; uint8_t bit = (uint8_t)(1u << t); for (uint32_t i = lo; i < hi; i++) own[i] |= qt[i] ? bit : 0; }
@@ -428,7 +431,7 @@ int cs_search(CSIndex *x, const char *const *tok, int nt, uint32_t kinds, const 
     acc = malloc(n); for (uint32_t k = 0; k < x->nd; k++) { int32_t d = x->dirs[k], p = x->parent[d]; acc[d] = own[d] | (p >= 0 ? acc[p] : 0); }
   }
   CSHit *heaps = malloc(sizeof(CSHit) * (size_t)limit * P); int cnt[P] = {0}; int *cntp = cnt;
-  dispatch_apply(P, dq, ^(size_t c) {
+  dispatch_apply(P, DISPATCH_APPLY_AUTO, ^(size_t c) {
     uint32_t lo = (uint32_t)c * step, hi = lo + step < n ? lo + step : n; CSHit *h = heaps + (size_t)limit * c;
     for (uint32_t i = lo; i < hi; i++) {
       if (nt) { if (!own[i]) continue; if (own[i] != full && !(acc && x->parent[i] >= 0 && (own[i] | acc[x->parent[i]]) == full)) continue; }
