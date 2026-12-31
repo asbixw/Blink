@@ -14,7 +14,7 @@ public final class IndexService: @unchecked Sendable {
   private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .utility)
   private var _files: FileIndex, stream: FSEventStreamRef?, ledger = ChangeLedger(), dirty = false, photosDirty = true, reading = false, lastScan = Date.distantPast
   /// `active`: the window is open. `due`: a background catch-up is already planned. `unsaved`: the snapshot is behind.
-  private var active = false, due = false, unsaved = false, lastSave = Date.distantPast, pulse: DispatchSourceTimer?
+  private var active = false, due = false, unsaved = false, lastSave = Date.distantPast
   private var _status = "Starting…"
   public var onChange: (() -> Void)?
 
@@ -63,23 +63,19 @@ public final class IndexService: @unchecked Sendable {
       me.lock.lock(); me.ledger.report(changed, lost: overflow); if readable { me.dirty = true }; if photos { me.photosDirty = true }; let now = me.active && !me.ledger.scanning; me.lock.unlock()
       if now { me.work.async(qos: .userInitiated) { me.catchUp() } } else { me.later() }
     }
-    stream = FSEventStreamCreate(nil, cb, &ctx, Self.roots(home) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 10, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
+    stream = FSEventStreamCreate(nil, cb, &ctx, Self.roots(home) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.7, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
     if let s = stream { FSEventStreamSetDispatchQueue(s, DispatchQueue(label: "blink.events", qos: .utility)); FSEventStreamStart(s) }
   }
   /// Opening the window brings the list up to date at once; while it is hidden, changes wait and are read together.
   /// `fresh` runs on the main thread when the list and the open history are current.
   public func setActive(_ on: Bool, fresh: (() -> Void)? = nil) {
     lock.lock(); let was = active; active = on; lock.unlock()
-    if !on { if was { pulse?.cancel(); pulse = nil; DispatchQueue.global(qos: .utility).async { self.usage.flush() } }; return }
+    if !on { if was { DispatchQueue.global(qos: .utility).async { self.usage.flush() } }; return }
     work.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
-      flushEvents(); catchUp(); if history.reload(maxAge: 15) { files.setBoosts(boosts()) }
+      catchUp(); if history.reload(maxAge: 15) { files.setBoosts(boosts()) }
       if let fresh { DispatchQueue.main.async(execute: fresh) }
     }
-    if was { return }
-    let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility)); t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200)); t.setEventHandler { [weak self] in self?.flushEvents() }; t.resume(); pulse = t
   }
-  /// Delivers what macOS is still holding back for this stream.
-  private func flushEvents() { if let s = stream { FSEventStreamFlushSync(s) } }
   /// Plans one catch-up, together with reading new contents, unless one is planned already.
   private func later() {
     lock.lock(); let go = !due; due = true; lock.unlock(); guard go else { return }
@@ -94,11 +90,11 @@ public final class IndexService: @unchecked Sendable {
   }
   /// The snapshot only speeds up the next launch and serves the `blink` command, so it is written rarely.
   private func save() { lock.lock(); unsaved = false; lastSave = Date(); lock.unlock(); _ = files.save(to: snapshot) }
-  /// Makes the snapshot current for the `blink` command, unless it was written in the last two minutes.
+  /// Makes the snapshot current for the `blink` command, unless it was just written.
   public func saveForReader(_ done: @escaping () -> Void) {
     work.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
-      lock.lock(); let old = Date().timeIntervalSince(lastSave) > 120; lock.unlock()
-      if old { flushEvents(); catchUp(); lock.lock(); let go = unsaved; lock.unlock(); if go { save() } }; done()
+      lock.lock(); let old = Date().timeIntervalSince(lastSave) > 20; lock.unlock()
+      if old { catchUp(); lock.lock(); let go = unsaved; lock.unlock(); if go { save() } }; done()
     }
   }
   /// Reads what changed, or everything when reports were lost. Rescans wait a minute between them; `later` picks up one that had to wait.
