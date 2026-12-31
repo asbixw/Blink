@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     HotKey.takeCommandSpace { [weak self] in self?.panel.toggle() }
     updates.start(); index.start(); if let c = index.clipboard { clips = ClipboardWatcher(store: c); clips?.start() }
     signal(SIGTERM, SIG_IGN); let s = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main); s.setEventHandler { NSApp.terminate(nil) }; s.resume(); term = s
+    DistributedNotificationCenter.default().addObserver(self, selector: #selector(readerWaiting), name: IndexService.wantSnapshot, object: nil, suspensionBehavior: .deliverImmediately)
     if CommandLine.arguments.contains("--show") { show() }
   }
   private var term: DispatchSourceSignal?
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func v(_ n: String) -> String { c.queryItems?.first { $0.name == n }?.value ?? "" }
     panel.present(query: v("q"), scope: Scope.allCases.first { $0.title.lowercased() == v("in").lowercased() } ?? .all)
   }
+  @objc func readerWaiting() { index.saveForReader { DistributedNotificationCenter.default().postNotificationName(IndexService.snapshotReady, object: nil, deliverImmediately: true) } }
   @objc func show() { panel.present() }
   @objc func update() { updates.press() }
   @objc func openAccess() { NSWorkspace.shared.open(URL(string: Links.fullDisk)!) }
@@ -104,7 +106,21 @@ final class ClipboardWatcher {
   var paused = false { didSet { last = NSPasteboard.general.changeCount } }
   init(store: ClipboardStore) { self.store = store }
   static var allowed: Bool { if #available(macOS 15.4, *) { return NSPasteboard.general.accessBehavior == .alwaysAllow }; return true }
-  func start() { timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }; timer?.tolerance = 0.2 }
+  /// macOS has no notice for a copy, so the count is checked: twice a second in use, every 2 seconds after a minute away, not at all with the screen off or locked.
+  func start() {
+    let w = NSWorkspace.shared.notificationCenter, d = DistributedNotificationCenter.default()
+    for (c, off, on) in [(w, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification), (w, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification), (d as NotificationCenter, .init("com.apple.screenIsLocked"), .init("com.apple.screenIsUnlocked"))] {
+      c.addObserver(forName: off, object: nil, queue: .main) { [weak self] n in self?.away.insert(off.rawValue); self?.pace() }
+      c.addObserver(forName: on, object: nil, queue: .main) { [weak self] n in self?.away.remove(off.rawValue); self?.poll(); self?.pace() }
+    }
+    pace()
+  }
+  private var away = Set<String>(), every = 0.0
+  private func pace() {
+    let e = !away.isEmpty ? 0 : CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 60 ? 2 : 0.5
+    guard e != every else { return }; every = e; timer?.invalidate(); timer = nil; if e == 0 { return }
+    timer = Timer.scheduledTimer(withTimeInterval: e, repeats: true) { [weak self] _ in self?.poll(); self?.pace() }; timer?.tolerance = e * 0.4
+  }
   private func poll() {
     let p = NSPasteboard.general; guard !paused, p.changeCount != last else { return }; last = p.changeCount
     // Without permission every read shows a system alert, so ask at most once per launch.

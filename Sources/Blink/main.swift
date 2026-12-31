@@ -5,6 +5,7 @@ import BlinkCore
 let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--find"), i + 1 < args.count {
   let scope = args.firstIndex(of: "--in").flatMap { j in j + 1 < args.count ? Scope.allCases.first { $0.title.lowercased() == args[j + 1].lowercased() } : nil } ?? .all
+  if !NSRunningApplication.runningApplications(withBundleIdentifier: "local.baxtiyorov.blink").filter({ $0 != .current }).isEmpty { IndexService.requestSnapshot() }
   let service = IndexService(); service.history.reload(); let engine = SearchEngine(index: service), t = Date(), fast = engine.instant(args[i + 1], scope: scope), ms = Date().timeIntervalSince(t) * 1000
   let t2 = Date(), slow = engine.deep(args[i + 1], scope: scope), ms2 = Date().timeIntervalSince(t2) * 1000
   for r in fast + slow { print(r.kind == .header ? "\n\(r.title)" : "  \(r.title)  |  \(r.kind == .inside || r.kind == .photo ? r.subtitle + "  |  " : "")\(r.kind == .web ? "" : r.target.prefix(300))") }

@@ -74,6 +74,10 @@ func appTests() {
     let good = Updater.parse(reply("v1.2", "https://github.com/a/b/Blink.dmg"))
     return good?.version == "1.2" && good?.sha256 == "ab" && Updater.parse(reply("v1.2", "http://github.com/a")) == nil && Updater.parse(reply("v1.2", "https://evil.example/Blink.dmg")) == nil
       && Updater.parse(reply("v1.2", "https://github.com/a", "Other.zip")) == nil && Updater.parse(Data("{}".utf8)) == nil }
+  test("only changes near the user's own files start a reading of contents") {
+    func m(_ p: String) -> Bool { IndexService.mayHoldContents(p, home: "/Users/me") }
+    return m("/Users/me") && m("/Users/me/Documents/IELTS") && m("/Users/me/Library/Mobile Documents/com~apple~CloudDocs") && !m("/Users/me/Library/Caches/x") && !m("/Users/me/.hermes/state")
+      && !m("/Users/me/p/node_modules/a") && !m("/Library/Preferences") && !m("/Users/meg/Documents") }
   test("Chrome is the second section") { Scope.allCases[1].title == "Chrome" && Scope.allCases.count == 9 }
   test("web search address is encoded safely") { Web.google("c++ & это").absoluteString == "https://www.google.com/search?q=c%2B%2B%20%26%20%D1%8D%D1%82%D0%BE" }
   test("web addresses open directly, words and files do not") {

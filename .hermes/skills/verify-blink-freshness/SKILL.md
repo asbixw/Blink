@@ -43,7 +43,8 @@ mistakes are caught, and compares `FileIndex.sync` with a fresh scan on 300 rand
 ## Bounds
 
 Two folders, at most three changes in total, one Move to Trash at a time, any order. Not covered: whether macOS reports or
-flags every change; how soon a rescan runs (`catchUp` waits a minute between them, and `tick` retries every two); two
+flags every change; how soon changes are read (at once when the window opens,
+otherwise together after two minutes; `catchUp` waits a minute between rescans and `later` retries); two
 swapped folders whose modification dates match to the second; clipboard, contents and search ranking.
 
 ## When a change is intended

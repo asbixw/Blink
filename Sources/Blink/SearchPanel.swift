@@ -16,18 +16,19 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     super.init(contentRect: NSRect(x: 0, y: 0, width: 900, height: 540), styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: false)
     title = "Blink"; level = .modalPanel; isFloatingPanel = true; level = .modalPanel; hidesOnDeactivate = false; backgroundColor = .clear; isOpaque = false; hasShadow = true; isReleasedWhenClosed = false
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]; animationBehavior = .none; delegate = self; build()
-    engine.index.onChange = { [weak self] in self?.updateHint() }
+    engine.index.onChange = { [weak self] in if self?.isVisible == true { self?.updateHint() } }
     updates.onChange = { [weak self] in self?.showUpdate() }; showUpdate()
   }
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
   func present(query: String = "", scope s0: Scope = .all) {
-    detach(); field.stringValue = query; scope = s0; browsing = false; updateChips(); refresh(); engine.index.refreshHistory()
+    detach(); field.stringValue = query; scope = s0; browsing = false; updateChips(); updateHint(); refresh()
+    engine.index.setActive(true) { [weak self] in guard let self, self.isVisible, !self.moved, self.picture == nil else { return }; self.refresh() }
     let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
     setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
     makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
   }
-  func dismiss() { detach(); orderOut(nil); preview.show(nil, engine) }
+  func dismiss() { detach(); orderOut(nil); preview.show(nil, engine); engine.index.setActive(false) }
   func windowDidResignKey(_ n: Notification) { if isVisible { dismiss() } }
 
   private func build() {

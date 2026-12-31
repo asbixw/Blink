@@ -12,11 +12,21 @@ public final class IndexService: @unchecked Sendable {
   public let usage = UsageStore(file: support + "/usage.json"), apps = AppCatalog(), history = OpenHistory()
   private let snapshot = support + "/files.idx", home = NSHomeDirectory()
   private let lock = NSLock(), work = DispatchQueue(label: "blink.index", qos: .utility), reader = DispatchQueue(label: "blink.reader", qos: .utility)
-  private var _files: FileIndex, stream: FSEventStreamRef?, ledger = ChangeLedger(), dirty = false, reading = false, lastScan = Date.distantPast
+  private var _files: FileIndex, stream: FSEventStreamRef?, ledger = ChangeLedger(), dirty = false, photosDirty = true, reading = false, lastScan = Date.distantPast
+  /// `active`: the window is open. `due`: a background catch-up is already planned. `unsaved`: the snapshot is behind.
+  private var active = false, due = false, unsaved = false, lastSave = Date.distantPast, pulse: DispatchSourceTimer?
   private var _status = "Starting…"
   public var onChange: (() -> Void)?
 
   private static func roots(_ home: String) -> [String] { [home, "/Applications", "/System/Applications", "/Library", "/Users/Shared", "/opt", "/usr/local"] }
+
+  public static let wantSnapshot = Notification.Name("local.baxtiyorov.blink.wantSnapshot"), snapshotReady = Notification.Name("local.baxtiyorov.blink.snapshotReady")
+  /// For the `blink` command: asks the running app to bring the snapshot up to date, and waits briefly for it.
+  public static func requestSnapshot() {
+    var ready = false; let c = DistributedNotificationCenter.default(), o = c.addObserver(forName: snapshotReady, object: nil, queue: nil) { _ in ready = true }; defer { c.removeObserver(o) }
+    c.postNotificationName(wantSnapshot, object: nil, deliverImmediately: true)
+    let end = Date() + 3; while !ready, Date() < end { RunLoop.current.run(mode: .default, before: Date() + 0.05) }
+  }
 
   public init() { _files = FileIndex(snapshot: snapshot) ?? FileIndex() }
   public var files: FileIndex { lock.lock(); defer { lock.unlock() }; return _files }
@@ -28,7 +38,7 @@ public final class IndexService: @unchecked Sendable {
   }
   /// Several places only Full Disk Access unlocks, because macOS moves or removes them between versions.
   public static func canOpenAny(_ paths: [String]) -> Bool { paths.contains { let fd = open($0, O_RDONLY); if fd >= 0 { close(fd) }; return fd >= 0 } }
-  public func start() { watch(); work.async { self.scan() }; tick() }
+  public func start() { watch(); work.async { self.scan() }; hourly() }
 
   private func scan() {
     lock.lock(); ledger.beginScan(); lock.unlock()
@@ -36,49 +46,76 @@ public final class IndexService: @unchecked Sendable {
     let i = FileIndex(); i.skipsLibrary = !Self.hasFullDiskAccess
     i.scan(roots: Self.roots(home))
     history.reload(); i.setBoosts(boosts())
-    lock.lock(); _files = i; ledger.endScan(); lastScan = Date(); dirty = true; lock.unlock()
-    drain(); _ = files.save(to: snapshot); apps.reload()
+    lock.lock(); _files = i; ledger.endScan(); lastScan = Date(); dirty = true; photosDirty = true; lock.unlock()
+    drain(); save(); apps.reload()
     NSLog("Blink: indexed %d items in %.1fs, full access %d", files.count, Date().timeIntervalSince(t), Self.hasFullDiskAccess ? 1 : 0)
     setStatus(files.count.formatted() + " items"); readContents()
   }
   private func watch() {
     var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
     let cb: FSEventStreamCallback = { _, info, n, paths, flags, _ in
-      let me = Unmanaged<IndexService>.fromOpaque(info!).takeUnretainedValue(), p = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as! [String]; var overflow = false, changed: [String] = []
+      let me = Unmanaged<IndexService>.fromOpaque(info!).takeUnretainedValue(), p = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as! [String]; var overflow = false, changed: [String] = [], readable = false, photos = false
       for k in 0..<n {
         if flags[k] & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 { overflow = true }
         let d = p[k].count > 1 && p[k].hasSuffix("/") ? String(p[k].dropLast()) : p[k]
-        if !d.hasPrefix(IndexService.support) { changed.append(d) }
+        if !d.hasPrefix(IndexService.support) { changed.append(d); if d.contains(".photoslibrary") { photos = true } else if IndexService.mayHoldContents(d, home: me.home) { readable = true } }
       }
-      me.lock.lock(); me.ledger.report(changed, lost: overflow); let busy = me.ledger.scanning; me.lock.unlock()
-      if !busy { me.work.async { me.catchUp() } }   // a running scan finishes with its own drain
+      me.lock.lock(); me.ledger.report(changed, lost: overflow); if readable { me.dirty = true }; if photos { me.photosDirty = true }; let now = me.active && !me.ledger.scanning; me.lock.unlock()
+      if now { me.work.async(qos: .userInitiated) { me.catchUp() } } else { me.later() }
     }
-    stream = FSEventStreamCreate(nil, cb, &ctx, Self.roots(home) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.7, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
+    stream = FSEventStreamCreate(nil, cb, &ctx, Self.roots(home) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 10, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
     if let s = stream { FSEventStreamSetDispatchQueue(s, DispatchQueue(label: "blink.events", qos: .utility)); FSEventStreamStart(s) }
   }
-  /// Reads what changed, or everything when reports were lost. Rescans wait a minute between them; `tick` picks up one that had to wait.
+  /// Opening the window brings the list up to date at once; while it is hidden, changes wait and are read together.
+  /// `fresh` runs on the main thread when the list and the open history are current.
+  public func setActive(_ on: Bool, fresh: (() -> Void)? = nil) {
+    lock.lock(); let was = active; active = on; lock.unlock()
+    if !on { if was { pulse?.cancel(); pulse = nil; DispatchQueue.global(qos: .utility).async { self.usage.flush() } }; return }
+    work.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
+      flushEvents(); catchUp(); if history.reload(maxAge: 15) { files.setBoosts(boosts()) }
+      if let fresh { DispatchQueue.main.async(execute: fresh) }
+    }
+    if was { return }
+    let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility)); t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200)); t.setEventHandler { [weak self] in self?.flushEvents() }; t.resume(); pulse = t
+  }
+  /// Delivers what macOS is still holding back for this stream.
+  private func flushEvents() { if let s = stream { FSEventStreamFlushSync(s) } }
+  /// Plans one catch-up, together with reading new contents, unless one is planned already.
+  private func later() {
+    lock.lock(); let go = !due; due = true; lock.unlock(); guard go else { return }
+    work.asyncAfter(deadline: .now() + 120, qos: .background) { [self] in lock.lock(); due = false; lock.unlock(); catchUp(); readContents() }
+  }
+  private func hourly() {
+    DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 3600) { [weak self] in
+      guard let self else { return }
+      self.lock.lock(); self.photosDirty = true; self.lock.unlock()
+      self.work.async(qos: .background) { self.catchUp(); self.save(); self.readContents() }; self.usage.flush(); self.hourly()
+    }
+  }
+  /// The snapshot only speeds up the next launch and serves the `blink` command, so it is written rarely.
+  private func save() { lock.lock(); unsaved = false; lastSave = Date(); lock.unlock(); _ = files.save(to: snapshot) }
+  /// Makes the snapshot current for the `blink` command, unless it was written in the last two minutes.
+  public func saveForReader(_ done: @escaping () -> Void) {
+    work.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
+      lock.lock(); let old = Date().timeIntervalSince(lastSave) > 120; lock.unlock()
+      if old { flushEvents(); catchUp(); lock.lock(); let go = unsaved; lock.unlock(); if go { save() } }; done()
+    }
+  }
+  /// Reads what changed, or everything when reports were lost. Rescans wait a minute between them; `later` picks up one that had to wait.
   private func catchUp() {
     lock.lock(); let rescan = ledger.lost && Date().timeIntervalSince(lastScan) > 60; lock.unlock()
-    if rescan { scan() } else { drain() }
+    if rescan { scan() } else { drain(); let f = files; if f.deadCount > max(50_000, f.count / 3) { scan() } }
+    lock.lock(); let more = ledger.lost || dirty || photosDirty; lock.unlock(); if more { later() }
   }
   private func drain() {
-    lock.lock(); let p = ledger.take(); if !p.isEmpty { dirty = true }; lock.unlock()
+    lock.lock(); let p = ledger.take(); if !p.isEmpty { unsaved = true }; lock.unlock()
     let f = files; for d in p { f.sync(directory: d) }
     if p.contains(where: { $0.hasPrefix("/Applications") || $0 == home + "/Applications" }) { apps.reload() }
   }
-  private func tick() {
-    DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 120) { [weak self] in
-      guard let self else { return }
-      self.work.async { self.catchUp(); let f = self.files; if f.deadCount > max(50_000, f.count / 3) { self.scan() } else { _ = f.save(to: self.snapshot); self.readContents() } }
-      self.refreshHistory(); self.usage.flush(); self.tick()
-    }
-  }
-  public func shutdown() { usage.flush(); _ = files.save(to: snapshot) }
+  public func shutdown() { usage.flush(); save() }
   /// How much the user uses something: macOS history plus Blink's own.
   public func rank(_ p: String) -> Int { min(120, history.rank(p) + usage.boost(p)) }
   private func boosts() -> [String: Int] { var b = history.all; for p in usage.top(500) { b[p] = min(120, (b[p] ?? 0) + usage.boost(p)) }; return b }
-  /// Cheap enough to call each time the window opens.
-  public func refreshHistory() { DispatchQueue.global(qos: .utility).async { if self.history.reload(maxAge: 15) { self.files.setBoosts(self.boosts()) } } }
   public func top(_ n: Int) -> [String] {
     Array(boosts().sorted { ($0.value, $1.key) > ($1.value, $0.key) }.lazy.map(\.key).filter { !$0.hasPrefix("/System/Library") && FileManager.default.fileExists(atPath: $0) }.prefix(n))
   }
@@ -86,38 +123,47 @@ public final class IndexService: @unchecked Sendable {
 
   // MARK: contents
   static let junk: Set = ["node_modules", "Library", "site-packages", "__pycache__", "venv", "DerivedData", "Pods", "vendor", "dist", "build", "target"]
+  /// Whether files directly in this folder are the kind whose contents are read: the user's own, not hidden or generated.
+  public static func mayHoldContents(_ folder: String, home: String) -> Bool {
+    guard folder == home || folder.hasPrefix(home + "/") else { return false }
+    return !folder.dropFirst(home.count).split(separator: "/").contains { $0.hasPrefix(".") || junk.contains(String($0)) } || (folder + "/").hasPrefix(home + "/Library/Mobile Documents/")
+  }
   private func wanted(_ h: FileHit) -> Bool {
     guard !h.isDirectory, h.size > 0, h.path.hasPrefix(home + "/") else { return false }
-    let parts = h.path.dropFirst(home.count + 1).split(separator: "/")
-    if parts.dropLast().contains(where: { $0.hasPrefix(".") || Self.junk.contains(String($0)) }) { return h.path.hasPrefix(home + "/Library/Mobile Documents/") }
+    let folder = (h.path as NSString).deletingLastPathComponent; guard Self.mayHoldContents(folder, home: home) else { return false }
+    if folder.hasPrefix(home + "/Library/") { return true }
     if h.kind == .image { return h.size > 8_000 && h.size < 60_000_000 && !h.path.hasSuffix(".svg") }
     return h.kind == .code ? h.size < 500_000 : h.size < 80_000_000
   }
   private func readContents() {
-    lock.lock(); let go = dirty && !reading; if go { dirty = false; reading = true }; lock.unlock()
+    lock.lock(); let files = dirty, photos = photosDirty, go = (files || photos) && !reading; if go { dirty = false; photosDirty = false; reading = true }; lock.unlock()
     guard go, let store = content else { return }
-    reader.async { [self] in
-      defer { lock.lock(); reading = false; lock.unlock(); setStatus(files.count.formatted() + " items") }
-      let f = files, known = store.allModified()
-      for p in known.keys where !p.hasPrefix("photos://") && !f.contains(p) { store.remove(path: p) }
-      var todo: [FileHit] = []
-      for k in [KindMask.document, .image, .code] { todo += f.search("", kinds: k, limit: 60_000).filter { wanted($0) && known[$0.path] != Int($0.modified.timeIntervalSince1970) } }
-      let list = todo, next = NSLock(); var taken = 0
-      DispatchQueue.concurrentPerform(iterations: 4) { _ in
-        while true {
-          next.lock(); let n = taken; taken += 1; next.unlock(); guard n < list.count else { return }; let h = list[n]
-          if n % 25 == 0 { setStatus("Reading contents: \(n.formatted()) of \(list.count.formatted())") }
-          while ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { sleep(30) }
-          autoreleasepool {
-            var st = stat(); guard lstat(h.path, &st) == 0, st.st_flags & 0x4000_0000 == 0 else { return }   // cloud-only: do not download
-            let body = h.kind == .image ? ImageReader.describe(path: h.path) : TextExtractor.text(path: h.path)
-            store.put(path: h.path, modified: Int(h.modified.timeIntervalSince1970), body: body ?? "")
-          }
+    reader.async { [self] in readChanged(store, files, photos) }
+  }
+  private func readChanged(_ store: ContentStore, _ filesToo: Bool, _ photosToo: Bool) {
+    defer { lock.lock(); reading = false; lock.unlock(); setStatus(files.count.formatted() + " items") }
+    let known = store.allModified()
+    if filesToo { readFiles(store, known, files) }
+    if photosToo { readPhotos(store, known) }
+  }
+  private func readFiles(_ store: ContentStore, _ known: [String: Int], _ f: FileIndex) {
+    for p in known.keys where !p.hasPrefix("photos://") && !f.contains(p) { store.remove(path: p) }
+    var todo: [FileHit] = []
+    for k in [KindMask.document, .image, .code] { todo += f.search("", kinds: k, limit: 60_000).filter { wanted($0) && known[$0.path] != Int($0.modified.timeIntervalSince1970) } }
+    let list = todo, next = NSLock(); var taken = 0
+    DispatchQueue.concurrentPerform(iterations: 4) { _ in
+      while true {
+        next.lock(); let n = taken; taken += 1; next.unlock(); guard n < list.count else { return }; let h = list[n]
+        if n % 25 == 0 { setStatus("Reading contents: \(n.formatted()) of \(list.count.formatted())") }
+        while ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { sleep(30) }
+        autoreleasepool {
+          var st = stat(); guard lstat(h.path, &st) == 0, st.st_flags & 0x4000_0000 == 0 else { return }   // cloud-only: do not download
+          let body = h.kind == .image ? ImageReader.describe(path: h.path) : TextExtractor.text(path: h.path)
+          store.put(path: h.path, modified: Int(h.modified.timeIntervalSince1970), body: body ?? "")
         }
       }
-      if !todo.isEmpty { NSLog("Blink: read contents of %d files", todo.count) }
-      readPhotos(store, known)
     }
+    if !todo.isEmpty { NSLog("Blink: read contents of %d files", todo.count) }
   }
   private func readPhotos(_ store: ContentStore, _ known: [String: Int]) {
     var ok = PHPhotoLibrary.authorizationStatus(for: .readWrite)
