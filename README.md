@@ -8,7 +8,7 @@ It searches apps, files, folders, settings, text inside documents and pictures, 
 
 **[Download Blink.dmg](https://github.com/asbixw/Blink/releases/latest/download/Blink.dmg)**
 
-Needs a Mac with Apple silicon (M1 or later) and macOS 15 or later. Only tested on macOS 27.
+Needs a Mac with Apple silicon (M1 or later) and macOS 15 or later. Used daily on macOS 27; on macOS 15 and 26, only automatic tests have been run.
 
 1. Open `Blink.dmg` and drag Blink into Applications.
 2. Open Blink. macOS will say it can't verify the app, because Blink isn't registered with Apple. Click **Done**.
