@@ -1,0 +1,32 @@
+name: Build and test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # verify.sh compares with an earlier commit
+      - run: swift --version
+      - name: Tests
+        run: swift run BlinkTests
+      - name: File changes are not missed
+        run: ./verify.sh
+      - name: Build the app
+        run: ./package.sh   # signed with a throwaway key, so not for release
+      - name: The app starts and stays open
+        run: |
+          open dist/Blink.app; sleep 20
+          pgrep -lx Blink || { cat ~/Library/Logs/DiagnosticReports/Blink* 2>/dev/null | head -60; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Blink-test-build-${{ matrix.os }}
+          path: dist/Blink.dmg
+          retention-days: 7
