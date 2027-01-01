@@ -12,9 +12,10 @@ final class Database: @unchecked Sendable {
     let fd = open(file, O_CREAT | O_RDWR, 0o600); if fd >= 0 { close(fd) }
     chmod(file, 0o600)
     guard sqlite3_open_v2(file, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else { return nil }
-    sqlite3_busy_timeout(db, 3000); run("PRAGMA journal_mode=WAL"); run("PRAGMA synchronous=NORMAL")
+    sqlite3_busy_timeout(db, 3000); run("PRAGMA journal_mode=WAL"); run("PRAGMA synchronous=NORMAL"); run("PRAGMA cache_size=-1000")
   }
   deinit { sqlite3_close_v2(db) }
+  func releaseMemory() { lock.lock(); defer { lock.unlock() }; sqlite3_db_release_memory(db) }
   @discardableResult func run(_ sql: String, _ args: [Any?] = [], row: ((OpaquePointer) -> Void)? = nil) -> Bool {
     lock.lock(); defer { lock.unlock() }
     var st: OpaquePointer?

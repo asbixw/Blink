@@ -6,7 +6,11 @@ import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let index = IndexService(), updates = Updates()
-  private(set) lazy var panel = SearchPanel(engine: SearchEngine(index: index), updates: updates)
+  private(set) lazy var panel: SearchPanel = {
+    let p = SearchPanel(engine: SearchEngine(index: index), updates: updates)
+    p.onPresent = { [weak self] in self?.clips?.pollNow() }
+    return p
+  }()
   private var item: NSStatusItem!, statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: ""), clips: ClipboardWatcher?
 
   func applicationDidFinishLaunching(_ n: Notification) {
@@ -106,20 +110,28 @@ final class ClipboardWatcher {
   var paused = false { didSet { last = NSPasteboard.general.changeCount } }
   init(store: ClipboardStore) { self.store = store }
   static var allowed: Bool { if #available(macOS 15.4, *) { return NSPasteboard.general.accessBehavior == .alwaysAllow }; return true }
-  /// macOS has no notice for a copy, so the count is checked: twice a second in use, every 2 seconds after a minute away, not at all with the screen off or locked.
+  /// macOS has no notice for a copy, so the count is checked: every second in use, every 5s after 30s away, every 15s after 2 min away,
+  /// not at all with the screen off or locked, and immediately when switching apps or opening Blink.
   func start() {
     let w = NSWorkspace.shared.notificationCenter, d = DistributedNotificationCenter.default()
     for (c, off, on) in [(w, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification), (w, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification), (d as NotificationCenter, .init("com.apple.screenIsLocked"), .init("com.apple.screenIsUnlocked"))] {
-      c.addObserver(forName: off, object: nil, queue: .main) { [weak self] n in self?.away.insert(off.rawValue); self?.pace() }
-      c.addObserver(forName: on, object: nil, queue: .main) { [weak self] n in self?.away.remove(off.rawValue); self?.poll(); self?.pace() }
+      c.addObserver(forName: off, object: nil, queue: .main) { [weak self] _ in self?.away.insert(off.rawValue); self?.pace() }
+      c.addObserver(forName: on, object: nil, queue: .main) { [weak self] _ in self?.away.remove(off.rawValue); self?.poll(); self?.pace() }
     }
+    w.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.poll(); self?.pace() }
     pace()
   }
+  func pollNow() { poll(); pace() }
   private var away = Set<String>(), every = 0.0
   private func pace() {
-    let e = !away.isEmpty ? 0 : CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 60 ? 2 : 0.5
+    let e: Double
+    if !away.isEmpty { e = 0 }
+    else {
+      let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+      e = idle > 120 ? 15 : idle > 30 ? 5 : 1
+    }
     guard e != every else { return }; every = e; timer?.invalidate(); timer = nil; if e == 0 { return }
-    timer = Timer.scheduledTimer(withTimeInterval: e, repeats: true) { [weak self] _ in self?.poll(); self?.pace() }; timer?.tolerance = e * 0.4
+    timer = Timer.scheduledTimer(withTimeInterval: e, repeats: true) { [weak self] _ in self?.poll(); self?.pace() }; timer?.tolerance = e * 0.5
   }
   private func poll() {
     let p = NSPasteboard.general; guard !paused, p.changeCount != last else { return }; last = p.changeCount
@@ -130,9 +142,9 @@ final class ClipboardWatcher {
     if let u = p.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !u.isEmpty { store.add(text: u.map(\.path).joined(separator: "\n"), app: from) }
     else if let s = p.string(forType: .string), !s.isEmpty { store.add(text: s, app: from) }
     else if let d = p.data(forType: .png) ?? p.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }), d.count < 8_000_000 {
-      let app = from; DispatchQueue.global(qos: .utility).async { [store] in
-        let f = NSTemporaryDirectory() + UUID().uuidString + ".png"; try? d.write(to: URL(fileURLWithPath: f)); let t = ImageReader.describe(path: f) ?? ""; try? FileManager.default.removeItem(atPath: f)
-        store.add(text: t.isEmpty ? "Image" : "Image: " + t, app: app, png: d) }
+      let app = from; DispatchQueue.global(qos: .background).async { [store] in
+        let t = ImageReader.describe(data: d) ?? ""
+        store.add(text: t.isEmpty ? "Image" : "Image: " + t, app: app, png: d); store.releaseMemory() }
     }
   }
 }

@@ -15,19 +15,24 @@ public struct FileHit: Sendable {
 }
 
 public func foldText(_ s: String) -> String {
-  let u = Array(s.utf8CString.dropLast())
-  var out = [CChar](repeating: 0, count: u.count + 1)
-  let n = cs_fold(u, u.count, &out)
-  return String(decoding: out[..<n].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+  s.utf8CString.withUnsafeBufferPointer { buf in
+    let len = max(0, buf.count - 1)
+    return withUnsafeTemporaryAllocation(of: CChar.self, capacity: len + 1) { out in
+      let n = cs_fold(buf.baseAddress, len, out.baseAddress)
+      out[n] = 0
+      return String(cString: out.baseAddress!)
+    }
+  }
 }
+
+private let enToRu: [Character: Character] = Dictionary(uniqueKeysWithValues: zip("`qwertyuiop[]asdfghjkl;'zxcvbnm,.", "ёйцукенгшщзхъфывапролджэячсмитьбю"))
+private let ruToEn: [Character: Character] = Dictionary(uniqueKeysWithValues: zip("ёйцукенгшщзхъфывапролджэячсмитьбю", "`qwertyuiop[]asdfghjkl;'zxcvbnm,."))
 
 /// Text typed with the wrong Russian/English keyboard layout active, mapped to the other one.
 public func swapLayout(_ s: String) -> String? {
-  let en = Array("`qwertyuiop[]asdfghjkl;'zxcvbnm,."), ru = Array("ёйцукенгшщзхъфывапролджэячсмитьбю")
-  let l = Array(s.lowercased()), cyr = l.contains { ru.contains($0) }
-  let map = Dictionary(uniqueKeysWithValues: cyr ? zip(ru, en) : zip(en, ru))
+  let l = s.lowercased(), cyr = l.contains { ruToEn[$0] != nil }, map = cyr ? ruToEn : enToRu
   let r = String(l.map { map[$0] ?? $0 })
-  return r == s.lowercased() ? nil : r
+  return r == l ? nil : r
 }
 
 public final class FileIndex: @unchecked Sendable {
@@ -48,7 +53,30 @@ public final class FileIndex: @unchecked Sendable {
   public func contains(_ path: String) -> Bool { cs_lookup(x, path) >= 0 }
   public func setBoost(path: String, _ b: UInt8) { cs_set_boost(x, path, b) }
   public func setBoosts(_ b: [String: Int]) { cs_clear_boosts(x); for (p, v) in b { cs_set_boost(x, p, UInt8(max(0, min(255, v)))) } }
+  public func trimCache() { cs_trim_cache(x) }
   public func save(to file: String) -> Bool { cs_save(x, file) }
+
+  /// Non-hidden, non-junk files of the given kinds, collected in a single low-overhead pass.
+  public func cleanFiles(kinds: KindMask, limit: Int = 200_000) -> [FileHit] {
+    var ids = [Int32](repeating: 0, count: limit)
+    cs_rdlock(x); defer { cs_unlock(x) }
+    let n = Int(cs_collect_clean(x, kinds.rawValue, &ids, Int32(limit)))
+    return materialize(ids[..<n])
+  }
+  /// Direct child files of `directory` matching `kinds`.
+  public func files(in directory: String, kinds: KindMask, limit: Int = 10_000) -> [FileHit] {
+    var ids = [Int32](repeating: 0, count: limit)
+    cs_rdlock(x); defer { cs_unlock(x) }
+    let n = Int(cs_dir_files(x, directory, kinds.rawValue, &ids, Int32(limit)))
+    return materialize(ids[..<n])
+  }
+  private func materialize(_ ids: ArraySlice<Int32>) -> [FileHit] {
+    var buf = [CChar](repeating: 0, count: 4096)
+    return ids.map { id in
+      _ = cs_path(x, id, &buf, buf.count); let i = cs_info(x, id)
+      return FileHit(path: String(cString: buf), size: i.size, modified: Date(timeIntervalSince1970: Double(i.mtime)), kind: KindMask(rawValue: i.kind), isDirectory: i.isDir, score: 0)
+    }
+  }
 
   /// Tries the query as typed, then in the other keyboard layout, then allowing one typo per word.
   public func search(_ query: String, kinds: KindMask = .all, limit: Int) -> [FileHit] {
@@ -71,8 +99,8 @@ public final class FileIndex: @unchecked Sendable {
     let n = cs_search(x, c.map { UnsafePointer($0) }, Int32(c.count), kinds.rawValue, ext, fuzzy, &hits, Int32(limit))
     var buf = [CChar](repeating: 0, count: 4096)
     return hits[..<Int(n)].map { h in
-      let len = cs_path(x, h.idx, &buf, buf.count), i = cs_info(x, h.idx)
-      return FileHit(path: String(decoding: buf[..<len].map { UInt8(bitPattern: $0) }, as: UTF8.self), size: i.size,
+      _ = cs_path(x, h.idx, &buf, buf.count); let i = cs_info(x, h.idx)
+      return FileHit(path: String(cString: buf), size: i.size,
                      modified: Date(timeIntervalSince1970: Double(i.mtime)), kind: KindMask(rawValue: i.kind), isDirectory: i.isDir, score: Int(h.score))
     }
   }

@@ -19,16 +19,18 @@ final class SearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NS
     engine.index.onChange = { [weak self] in if self?.isVisible == true { self?.updateHint() } }
     updates.onChange = { [weak self] in self?.showUpdate() }; showUpdate()
   }
+  var onPresent: (() -> Void)?
   override var canBecomeKey: Bool { true }
   func toggle() { if isVisible && isKeyWindow { dismiss() } else { present() } }
   func present(query: String = "", scope s0: Scope = .all) {
+    onPresent?()
     detach(); field.stringValue = query; scope = s0; browsing = false; updateChips(); updateHint(); refresh()
     engine.index.setActive(true) { [weak self] in guard let self, self.isVisible, !self.moved, self.picture == nil else { return }; self.refresh() }
     let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!, v = s.visibleFrame
     setFrameOrigin(NSPoint(x: v.midX - frame.width / 2, y: v.minY + (v.height - frame.height) * 0.62))
     makeKeyAndOrderFront(nil); makeFirstResponder(field); field.currentEditor()?.moveToEndOfDocument(nil)
   }
-  func dismiss() { detach(); orderOut(nil); preview.show(nil, engine); engine.index.setActive(false) }
+  func dismiss() { detach(); orderOut(nil); preview.show(nil, engine); items = []; table.reloadData(); engine.index.setActive(false) }
   func windowDidResignKey(_ n: Notification) { if isVisible { dismiss() } }
 
   private func build() {
@@ -333,7 +335,8 @@ final class ActionItem: NSMenuItem {
 }
 
 enum Icons {
-  private static let cache = NSCache<NSString, NSImage>(), q = DispatchQueue(label: "blink.icons", qos: .userInitiated, attributes: .concurrent)
+  private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 120; return c }()
+  private static let q = DispatchQueue(label: "blink.icons", qos: .userInitiated, attributes: .concurrent)
   private static var symbols: [String: NSImage] = [:]
   static func symbol(_ n: String) -> NSImage? {
     if let i = symbols[n] { return i }; let i = NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 18, weight: .regular)); symbols[n] = i; return i
@@ -350,9 +353,13 @@ enum Icons {
   }
 }
 final class RowCell: NSTableCellView {
+  private static let truncating: NSParagraphStyle = { let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle; return p }()
+  private static let headerAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]
+  private static let font14 = NSFont.systemFont(ofSize: 14), bold14 = NSFont.systemFont(ofSize: 14, weight: .bold)
+  private static let font11 = NSFont.systemFont(ofSize: 11), bold11 = NSFont.systemFont(ofSize: 11, weight: .bold)
   private let icon = NSImageView(), name = NSTextField(labelWithString: ""), sub = NSTextField(labelWithString: ""); private var token = ""
   init() {
-    super.init(frame: .zero); identifier = .init("r"); name.lineBreakMode = .byTruncatingMiddle; sub.lineBreakMode = .byTruncatingMiddle; sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabelColor; icon.imageScaling = .scaleProportionallyUpOrDown
+    super.init(frame: .zero); identifier = .init("r"); name.lineBreakMode = .byTruncatingMiddle; sub.lineBreakMode = .byTruncatingMiddle; sub.font = Self.font11; sub.textColor = .secondaryLabelColor; icon.imageScaling = .scaleProportionallyUpOrDown
     for v in [icon, name, sub] as [NSView] { addSubview(v) }; textField = name
   }
   // plain frames: constraint solving for every row was most of the drawing time
@@ -366,7 +373,7 @@ final class RowCell: NSTableCellView {
   func fill(_ i: Item, query: String) {
     let sig = "\(i.kind)|\(i.title)|\(i.subtitle)|\(i.target.prefix(200))|\(query)"; if sig == filled { return }; filled = sig; token = i.target
     let h = i.kind == .header; if h != header { header = h; icon.isHidden = h; sub.isHidden = h; needsLayout = true }
-    if h { name.attributedStringValue = NSAttributedString(string: i.title, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]); return }
+    if h { name.attributedStringValue = NSAttributedString(string: i.title, attributes: Self.headerAttrs); return }
     let inside = i.kind == .inside || i.kind == .photo
     name.attributedStringValue = Self.mark(i.title, inside ? "" : query, 14); sub.stringValue = i.subtitle; if inside { sub.attributedStringValue = Self.mark(i.subtitle, query, 11, .secondaryLabelColor) }
     icon.contentTintColor = .controlAccentColor
@@ -376,8 +383,9 @@ final class RowCell: NSTableCellView {
     case .web: icon.image = Icons.symbol("globe"); case .photo: icon.image = Icons.symbol("photo.on.rectangle"); case .notice: icon.image = Icons.symbol(i.target == Links.update ? "arrow.down.circle.fill" : "hand.raised.fill"); case .header: break }
   }
   static func mark(_ s: String, _ q: String, _ size: CGFloat, _ color: NSColor = .labelColor) -> NSAttributedString {
-    let a = NSMutableAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color]); let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle; a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
-    for w in q.split(separator: " ") { let r = (s as NSString).range(of: String(w), options: [.caseInsensitive, .diacriticInsensitive]); if r.location != NSNotFound { a.addAttributes([.font: NSFont.systemFont(ofSize: size, weight: .bold), .foregroundColor: NSColor.labelColor], range: r) } }
+    let base = size == 14 ? font14 : font11, bold = size == 14 ? bold14 : bold11
+    let a = NSMutableAttributedString(string: s, attributes: [.font: base, .foregroundColor: color, .paragraphStyle: truncating])
+    for w in q.split(separator: " ") { let r = (s as NSString).range(of: String(w), options: [.caseInsensitive, .diacriticInsensitive]); if r.location != NSNotFound { a.addAttributes([.font: bold, .foregroundColor: NSColor.labelColor], range: r) } }
     return a
   }
 }
@@ -396,7 +404,7 @@ final class PreviewPane: NSView {
   private func put(_ v: NSView?) { stage.subviews.forEach { if $0 !== v { $0.removeFromSuperview() } }; if let v, v.superview == nil { v.frame = stage.bounds; v.autoresizingMask = [.width, .height]; stage.addSubview(v) } }
   func show(picture p: NSImage) { work?.cancel(); shown = "picture"; title.stringValue = "Pasted picture"; info.stringValue = "Sent to Google when you press Return"; image.image = p; put(image) }
   func show(_ i: Item?, _ engine: SearchEngine) {
-    work?.cancel(); guard let i, i.kind != .header else { shown = ""; title.stringValue = ""; info.stringValue = ""; ql?.previewItem = nil; put(nil); return }
+    work?.cancel(); guard let i, i.kind != .header else { shown = ""; title.stringValue = ""; info.stringValue = ""; image.image = nil; textBox.string = ""; ql?.previewItem = nil; put(nil); return }
     let key = "\(i.kind)" + i.target; if key == shown { return }; shown = key; title.stringValue = i.title
     var facts: [String] = []; if let s = i.size { facts.append(Int64(s).formatted(.byteCount(style: .file))) }; if let d = i.date, d.timeIntervalSince1970 > 0 { facts.append(d.formatted(date: .abbreviated, time: .shortened)) }
     switch i.kind { case .app, .file, .inside: info.stringValue = (facts.isEmpty ? "" : facts.joined(separator: "  ·  ") + "\n") + SearchEngine.pretty(i.target); default: info.stringValue = i.subtitle }

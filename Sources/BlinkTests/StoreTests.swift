@@ -34,8 +34,15 @@ func storeTests() {
   test("reads the words in a picture") {
     let img = NSImage(size: NSSize(width: 900, height: 200)); img.lockFocus(); NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 900, height: 200).fill()
     ("Boarding pass Samarkand" as NSString).draw(at: NSPoint(x: 30, y: 70), withAttributes: [.font: NSFont.systemFont(ofSize: 60), .foregroundColor: NSColor.black]); img.unlockFocus()
-    let f = tempDir() + "/i.png"; try NSBitmapImageRep(data: img.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: f))
-    return ImageReader.describe(path: f)?.contains("Samarkand") == true }
+    let png = NSBitmapImageRep(data: img.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+    let f = tempDir() + "/i.png"; try png.write(to: URL(fileURLWithPath: f))
+    return ImageReader.describe(path: f)?.contains("Samarkand") == true && ImageReader.describe(data: png)?.contains("Samarkand") == true }
+  test("directory prefix lookup and batch remove only touch that folder") {
+    let s = store()
+    s.put(path: "/u/docs/a.txt", modified: 1, body: "alpha"); s.put(path: "/u/docs/sub/b.txt", modified: 2, body: "beta"); s.put(path: "/u/docs2/c.txt", modified: 3, body: "gamma")
+    let sub = s.modified(under: "/u/docs")
+    s.remove(paths: ["/u/docs/a.txt", "/u/docs/sub/b.txt"]); s.releaseMemory()
+    return sub == ["/u/docs/a.txt": 1, "/u/docs/sub/b.txt": 2] && s.count == 1 && s.modified(path: "/u/docs2/c.txt") == 3 }
 }
 func appTests() {
   func menu(_ k: Item.Kind, _ t: String, folder: Bool = false, running: Bool = false) -> [RowAction] { RowAction.offered(for: Item(k, "x", target: t), isFolder: folder, isRunning: running) }

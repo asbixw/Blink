@@ -50,4 +50,14 @@ func fileIndexTests() {
     return names(j, "budget") == ["Budget.xlsx"] && j.search("budget", kinds: .all, limit: 1)[0].path == "/u/Docs/Budget.xlsx" }
   test("a corrupt snapshot is refused") {
     let d = tempDir(); write(d + "/bad.idx", String(repeating: "garbage", count: 200)); return FileIndex(snapshot: d + "/bad.idx") == nil }
+  test("cleanFiles skips junk and hidden folders, files(in:) lists one folder") {
+    let i = FileIndex()
+    for p in ["/u/Docs/a.pdf", "/u/Docs/sub/b.pdf", "/u/node_modules/x/c.pdf", "/u/.cache/d.pdf", "/u/Library/Mobile Documents/e.pdf"] { i.add(path: p, size: 100) }
+    let clean = Set(i.cleanFiles(kinds: [.document]).map(\.path))
+    let dir = Set(i.files(in: "/u/Docs", kinds: [.document]).map(\.path))
+    return clean == ["/u/Docs/a.pdf", "/u/Docs/sub/b.pdf", "/u/Library/Mobile Documents/e.pdf"] && dir == ["/u/Docs/a.pdf"] }
+  test("search still works after trimCache") {
+    let i = make(["/u/Docs/telegram.txt", "/u/Docs/tel.txt"])
+    _ = i.search("te", limit: 5); i.trimCache()
+    return names(i, "tele") == ["telegram.txt"] }
 }

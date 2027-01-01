@@ -35,4 +35,5 @@ public final class ClipboardStore: @unchecked Sendable {
   }
   public func delete(id: Int) { db.run("DELETE FROM clips WHERE id=?", [id]) }
   public func clear() { db.run("DELETE FROM clips"); db.run("VACUUM") }
+  public func releaseMemory() { db.releaseMemory() }
 }

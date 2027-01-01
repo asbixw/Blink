@@ -67,13 +67,16 @@ public final class AppCatalog: @unchecked Sendable {
 
 public final class UsageStore: @unchecked Sendable {
   private struct Use: Codable { var n: Double; var at: Double }
-  private var uses: [String: Use]; private let file: String, lock = NSLock()
+  private var uses: [String: Use], dirty = false; private let file: String, lock = NSLock()
   public init(file: String) { self.file = file; uses = (try? JSONDecoder().decode([String: Use].self, from: Data(contentsOf: URL(fileURLWithPath: file)))) ?? [:] }
   private func value(_ u: Use) -> Double { u.n * pow(0.5, (Date().timeIntervalSince1970 - u.at) / (14 * 86400)) }   // halves every two weeks
-  public func record(_ k: String) { lock.lock(); uses[k] = Use(n: (uses[k].map(value) ?? 0) + 1, at: Date().timeIntervalSince1970); lock.unlock() }
+  public func record(_ k: String) { lock.lock(); uses[k] = Use(n: (uses[k].map(value) ?? 0) + 1, at: Date().timeIntervalSince1970); dirty = true; lock.unlock() }
   public func boost(_ k: String) -> Int { lock.lock(); defer { lock.unlock() }; return uses[k].map { min(60, Int((log2(1 + value($0)) * 15).rounded())) } ?? 0 }
   public func top(_ n: Int) -> [String] { lock.lock(); defer { lock.unlock() }; return uses.sorted { value($0.value) > value($1.value) }.prefix(n).map(\.key) }
-  public func flush() { lock.lock(); let d = try? JSONEncoder().encode(uses); lock.unlock(); try? d?.write(to: URL(fileURLWithPath: file), options: .atomic) }
+  public func flush() {
+    lock.lock(); guard dirty else { lock.unlock(); return }; dirty = false; let d = try? JSONEncoder().encode(uses); lock.unlock()
+    try? d?.write(to: URL(fileURLWithPath: file), options: .atomic)
+  }
 }
 
 public enum Calculator {

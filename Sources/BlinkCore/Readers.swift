@@ -32,8 +32,15 @@ public enum TextExtractor {
 public enum ImageReader {
   /// On-device: words visible in the picture plus what it shows ("dog", "beach").
   public static func describe(path: String) -> String? {
-    guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-          let img = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1800, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
+    guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+    return describe(source: s)
+  }
+  public static func describe(data: Data) -> String? {
+    guard let s = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    return describe(source: s)
+  }
+  private static func describe(source s: CGImageSource) -> String? {
+    guard let img = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1800, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
     return describe(img)
   }
   public static func describe(_ img: CGImage) -> String? {
